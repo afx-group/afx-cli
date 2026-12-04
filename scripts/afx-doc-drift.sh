@@ -52,7 +52,7 @@ for d in "$ROOT"/*/; do
     done
   fi
   txt=""
-  for f in $FILES; do txt="$txt$(git -C "$d" show "origin/main:$f" 2>/dev/null)"$'\n'; done
+  for f in $FILES; do txt="$txt$(cd "$d" && MSYS_NO_PATHCONV=1 git show "origin/main:$f" 2>/dev/null)"$'\n'; done
   staging="$(printf '%s' "$txt" | grep -c -i -E '(target|merge|PR|pull request|branch).{0,40}staging|staging.{0,40}(target|merge)' | tr -d ' ')"
   deploy="$(printf '%s' "$txt" | grep -c -i 'deployment target, not a development source' | tr -d ' ')"
   snews="$(printf '%s' "$txt" | grep -c -i 'snews' | tr -d ' ')"
@@ -61,7 +61,7 @@ for d in "$ROOT"/*/; do
     rm -rf "$TMP/r"; mkdir -p "$TMP/r"
     want=""
     for p in AGENTS.md replit.md CONVENTIONS.md CLAUDE.md .cursor/rules/afx-operating-standard.mdc .github/copilot-instructions.md; do
-      git -C "$d" cat-file -e "origin/main:$p" 2>/dev/null && want="$want $p"
+      (cd "$d" && MSYS_NO_PATHCONV=1 git cat-file -e "origin/main:$p" 2>/dev/null) && want="$want $p"
     done
     [ -n "$want" ] && git -C "$d" archive origin/main $want 2>/dev/null | tar -x -C "$TMP/r" 2>/dev/null
     if bash "$SYNC" --check "$TMP/r" >/dev/null 2>&1; then rules="OK"; else rules="DRIFT"; fi

@@ -3,7 +3,7 @@
 # Installed via `core.hooksPath .githooks` (scripts/afx-guard/afx-hooks-install.sh).
 # Same file, byte-for-byte, across the hub, afx-template and every venture repo.
 #
-# Skip for a deliberate one-off: AFX_HOOKS_SKIP=1 git push ...
+# Skip for a deliberate one-off: AFX_HOOKS_SKIP=1 git push ...   (the N6 preflight alone: AFX_PREPUSH_SKIP=1, logged)
 set -u
 
 [ "${AFX_HOOKS_SKIP:-0}" = "1" ] && exit 0
@@ -24,6 +24,102 @@ fi
 # git only invokes this hook with the ref list on stdin once — read it once
 # here and reuse it for every check below.
 STDIN_LINES="$(cat)"
+
+# --- N6 preflight (owner 2026-11-19): trivial failures are caught here, not in a 20-minute gate ---
+# Refuses a push of a branch when (1) a tracked file has uncommitted changes (staged or not: they are not in what is being pushed) or (2) `git diff --check`
+# finds a whitespace error / conflict marker in what the branch adds over origin/main. Local only: no network, no fetch (origin/main is the ref as last fetched;
+# when it does not exist locally the whitespace check is skipped). Untracked files and branch deletions/tags are not judged.
+# Override for a deliberate one-off: AFX_PREPUSH_SKIP=1 git push ...   (logged to <git-dir>/afx-prepush-skips.log with time, user and branch)
+_pp_refs=""
+while read -r _l _s _r _x; do
+  [ -z "${_l:-}" ] && continue
+  [ "$_s" = "$ZERO" ] && continue
+  case "$_r" in refs/heads/*) _pp_refs="$_pp_refs $_s" ;; esac
+done <<< "$STDIN_LINES"
+if [ -n "$_pp_refs" ] && [ -n "$ROOT" ]; then
+  if [ "${AFX_PREPUSH_SKIP:-0}" = "1" ]; then
+    _pp_log="$(git -C "$ROOT" rev-parse --git-path afx-prepush-skips.log 2>/dev/null)"
+    case "$_pp_log" in /*) ;; *) _pp_log="$ROOT/$_pp_log" ;; esac
+    printf '%s AFX_PREPUSH_SKIP=1 user=%s branch=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USER:-?}" "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)" >> "$_pp_log" 2>/dev/null
+    echo "afx pre-push: preflight skipped by AFX_PREPUSH_SKIP=1 (logged to $_pp_log)" >&2
+  else
+    _pp_dirty="$(git -C "$ROOT" diff --name-only --ignore-submodules HEAD 2>/dev/null | head -10)"
+    if [ -n "$_pp_dirty" ]; then
+      echo "" >&2
+      echo "BLOCKED (preflight): tracked files have uncommitted changes, so they are NOT in this push:" >&2
+      printf '  %s\n' $_pp_dirty >&2
+      echo "  Commit them (git add <path>; git commit) or put them aside, then push again. Deliberate override: AFX_PREPUSH_SKIP=1 git push ..." >&2
+      exit 1
+    fi
+    if git -C "$ROOT" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+      for _pp_sha in $_pp_refs; do
+        if ! _pp_out="$(git -C "$ROOT" diff --check "origin/main...$_pp_sha" 2>&1)"; then
+          echo "" >&2
+          echo "BLOCKED (preflight): git diff --check origin/main...$_pp_sha found whitespace errors or conflict markers:" >&2
+          printf '%s\n' "$_pp_out" | head -20 >&2
+          echo "  Fix them (a new commit, or git commit --amend), then push again. Deliberate override: AFX_PREPUSH_SKIP=1 git push ..." >&2
+          exit 1
+        fi
+      done
+    fi
+  fi
+fi
+
+# --- Branch-delete guard (owner rule 2026-11-14: every branch is ported, or tagged, THEN deleted) ---
+# A pushed deletion (local sha all zeros) of a branch is allowed only when the remote tip is already in the remote default branch
+# (fetched fresh here) OR an annotated archive/* tag on the REMOTE peels to exactly that sha (ls-remote, live). Anything else is refused;
+# the way to retire branches is scripts/afx-guard/afx-branch-retire.sh. Offline = refused (fail closed). Tags and non-branch refs are not judged here.
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_ref:-}" ] && continue
+  case "$remote_ref" in
+    refs/tags/archive/*)   # an archive tag is never moved by a push (a new one, remote sha all zeros, is fine). Deleting one is allowed only when its
+      # commit is already in the remote default branch (ancestor, or a merge that changes nothing). Owner 2026-11-29: "Any code/files/branches/
+      # worktrees/etc whose content is already in main can be deleted." The way to do it is afx-branch-retire.sh --retire-tag (bundle first).
+      if [ "$local_sha" = "$ZERO" ] && [ "$remote_sha" != "$ZERO" ]; then
+        dremote="${1:-origin}"; okt=0; pm="refs/afx/prepush-main-$$"; pt="refs/afx/prepush-tag-$$"
+        dmain="$(git ls-remote --symref "$dremote" HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)"; [ -n "$dmain" ] || dmain=main
+        if git fetch -q "$dremote" "+refs/heads/$dmain:$pm" "+$remote_ref:$pt" 2>/dev/null; then
+          tc="$(git rev-parse -q --verify "$pt^{commit}" 2>/dev/null)"
+          if [ -n "$tc" ] && { git merge-base --is-ancestor "$tc" "$pm" 2>/dev/null || [ "$(git merge-tree --write-tree "$pm" "$tc" 2>/dev/null | head -1)" = "$(git rev-parse "$pm^{tree}" 2>/dev/null)" ]; }; then okt=1; fi
+        fi
+        git update-ref -d "$pm" 2>/dev/null; git update-ref -d "$pt" 2>/dev/null
+        [ "$okt" = 1 ] && continue
+      fi
+      if [ "$remote_sha" != "$ZERO" ] && [ "$local_sha" != "$remote_sha" ]; then
+        echo "" >&2; echo "BLOCKED: $([ "$local_sha" = "$ZERO" ] && echo deleting || echo overwriting) archive tag '${remote_ref#refs/tags/}' would destroy the only copy of retired work (its commit is not in the default branch)." >&2
+        echo "  Archive tags are changed only by the owner (or an admin) directly on GitHub; see scripts/afx-guard/afx-branch-retire.sh." >&2; exit 1
+      fi
+      continue ;;
+  esac
+  [ "$local_sha" = "$ZERO" ] || continue
+  case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+  [ "$remote_sha" = "$ZERO" ] && continue
+  dbranch="${remote_ref#refs/heads/}"
+  dremote="${1:-origin}"
+  for pb in $PROTECTED; do
+    if [ "$dbranch" = "$pb" ]; then
+      echo "" >&2; echo "BLOCKED: deleting protected branch '$dbranch' is never allowed from a push." >&2; exit 1
+    fi
+  done
+  ok_del=0
+  if git ls-remote --tags "$dremote" 'refs/tags/archive/*' 2>/dev/null | awk -v s="$remote_sha" '$1==s && $2 ~ /\^\{\}$/ {f=1} END{exit !f}'; then ok_del=1; fi
+  if [ "$ok_del" = 0 ]; then
+    dmain="$(git ls-remote --symref "$dremote" HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)"
+    [ -n "$dmain" ] || dmain=main
+    pm="refs/afx/prepush-main-$$"; pb2="refs/afx/prepush-br-$$"
+    if git fetch -q "$dremote" "+refs/heads/$dmain:$pm" "+$remote_ref:$pb2" 2>/dev/null \
+       && git merge-base --is-ancestor "$pb2" "$pm" 2>/dev/null; then ok_del=1; fi
+    git update-ref -d "$pm" 2>/dev/null; git update-ref -d "$pb2" 2>/dev/null
+  fi
+  if [ "$ok_del" = 0 ]; then
+    echo "" >&2
+    echo "BLOCKED: deleting branch '$dbranch' (tip $remote_sha) would lose work: it is not in the default branch" >&2
+    echo "  and no annotated archive/* tag on the remote points at that exact commit." >&2
+    echo "  Owner rule: port to main, else tag, then delete. Use scripts/afx-guard/afx-branch-retire.sh" >&2
+    echo "  (it tags, verifies with ls-remote, and only then deletes)." >&2
+    exit 1
+  fi
+done <<< "$STDIN_LINES"
 
 # afx-mcp-server smoke check — hub-specific, but harmless everywhere else
 # (no-ops when lib/afx-mcp-server doesn't exist in this repo). Added

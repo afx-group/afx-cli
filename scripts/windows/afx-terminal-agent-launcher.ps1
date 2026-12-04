@@ -32,7 +32,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$configPath = Join-Path $PSScriptRoot 'afx-projects.json'
+$configPath = Join-Path $PSScriptRoot 'AllForX\afx-projects.json'   # the registry lives in the AllForX root (2026-11-14); older places below
+if (-not (Test-Path $configPath)) { $configPath = Join-Path $PSScriptRoot 'afx-projects.json' }
 if (-not (Test-Path $configPath)) { $configPath = Join-Path $PSScriptRoot 'allforx-projects.json' }  # pre-0.1.3 name
 if (-not (Test-Path $configPath)) { throw "Missing $configPath - it is the source of truth for project paths." }
 $config = Get-Content $configPath -Raw | ConvertFrom-Json

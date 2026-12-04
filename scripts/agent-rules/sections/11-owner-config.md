@@ -1,0 +1,6 @@
+<!-- afx-rule-section {"slug":"owner-config","title":"No owner-managed config; blocked actions","ids":["R34","R35"],"status":"practice","enforcer":"none","applies":"all"} -->
+### No owner-managed config; blocked actions (owner directive 2026-10-21; R34, R35)
+- Never make the owner create, rotate or set a per-app env var or secret for something the hub can derive. Per-venture config (allowed hosts, posture, partner URLs) comes from the hub over the signed hub-keys pull (the points and account-deletion pattern: one master on the hub, `AFX_HUB_KEY` on products, HKDF per purpose), with defaults in code and fail-open. A new owner-set variable needs a written reason first.
+- If the Claude Code permission check blocks an action the owner has approved in chat, stop and report it; never split or reword the command to get around it. The coordinator then adds the narrowest allow rule (one tool or command, never a wildcard) to `~/.claude/settings.local.json` after a backup and says so. A peer session cannot grant this.
+<!-- block-short -->
+### No owner-managed config; blocked actions. Never ask the owner to create or rotate a per-app secret the hub can derive (hub-keys pull, code defaults). If the permission check blocks an owner-approved action, stop and report; never split or reword the command.

@@ -5,13 +5,14 @@
 #   afx-workspace-status.sh --venture <VENTURE> [--json]       Replit workspace, through afx-remote-ops.sh <V> status
 #
 # Owner rule 2026-10-15: pulling origin/main and staying on origin/main is a required process for every tool (Replit, Cursor,
-# VS Code, Claude Code, ...). Code work happens ONLY in a worktree off origin/main; a main checkout stays a clean, current main.
+# VS Code, Claude Code, ...). Code work happens ONLY on a wip/<topic> branch in the repo's single clone (afx-start.sh; no worktrees since
+# 2026-11-25); the clone on main stays a clean, current main.
 #
 # Output (one line, or JSON with --json): branch, kind (checkout|worktree), ahead/behind origin/main, dirty (tracked changes),
 # untracked, verdict and the exact next step. Verdict tokens, joined with '+':
 #   OK        clean main (checkout) or a wip worktree, nothing behind to worry about
 #   BEHIND    main checkout is behind origin/main (a clean one is fast-forwarded by --ff)
-#   DIRTY     tracked changes or untracked files in a main checkout (work belongs in a worktree)
+#   DIRTY     tracked changes or untracked files in a main checkout (work belongs on a wip/<topic> branch from afx-start.sh)
 #   DIVERGED  main checkout has local commits not on origin/main
 #   OFFMAIN   main checkout is on another branch
 #   WORKTREE_BEHIND  informational: a worktree branch is behind origin/main (afx-land merges it before gating)
@@ -26,6 +27,8 @@
 set -u
 _AFX_WS_DIR="${AFX_GUARD_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)}"
 [ -f "$_AFX_WS_DIR/afx-platform.sh" ] && . "$_AFX_WS_DIR/afx-platform.sh"
+[ -f "$_AFX_WS_DIR/afx-case-collision.sh" ] && . "$_AFX_WS_DIR/afx-case-collision.sh"   # CASE-COLLISION: paths differing only in case are not dirt (2026-11-30)
+type afx_cc_status >/dev/null 2>&1 || { afx_cc_status() { local r="$1"; shift; git -C "$r" status --porcelain "$@" 2>/dev/null; }; afx_cc_artifacts() { :; }; }
 type afx_platform_timeout >/dev/null 2>&1 || afx_platform_timeout() { shift; "$@"; }
 
 TARGET=""; JSON=0; FETCH=auto; HOOK=0; FF=0; VENTURE=""
@@ -88,6 +91,19 @@ common="${common%/.}"
 if [ "$kind" = worktree ]; then repo="$(basename "$(dirname "$common")")"; fi
 branch="$(git -C "$top" rev-parse --abbrev-ref HEAD 2>/dev/null)"; head="$(git -C "$top" rev-parse --short HEAD 2>/dev/null)"
 
+# Platform: Replit has no worktrees, no afx-ai and no Claude hooks; its task branch is replit/<topic>-<date> in the workspace
+# checkout itself (afx-start.sh creates it). Advice must name a command that exists where the reader is.
+mode="${AFX_START_MODE:-}"
+if [ -z "$mode" ]; then if [ -n "${REPL_ID:-}${REPLIT_DEV_DOMAIN:-}" ]; then mode=replit; else mode=local; fi; fi
+if [ "$mode" = replit ]; then
+  startcmd="scripts/afx-guard/afx-start.sh <topic>"
+  workwhere="on a task branch (replit/<topic>-<date>) in this workspace; no worktree is needed or allowed here"
+else
+  # Single-clone rule (owner 2026-11-25, hub #1646/#1683): the task branch wip/<topic> lives IN this clone; no worktree, no _wt checkout.
+  startcmd="scripts/afx-guard/afx-start.sh <topic> (in this clone)"
+  workwhere="on a wip/<topic> branch in this clone (no worktree)"
+fi
+
 fetched=no
 if [ "$FETCH" != no ] && git -C "$top" remote get-url origin >/dev/null 2>&1; then
   stamp="$common/afx-ws-fetch-stamp"; now=$(date +%s); ttl="${AFX_WS_FETCH_TTL_S:-300}"; last=0
@@ -105,7 +121,8 @@ ahead=0; behind=0
 if [ -n "$basebr" ]; then
   lr="$(git -C "$top" rev-list --left-right --count "HEAD...$basebr" 2>/dev/null)" && { ahead="$(printf '%s' "$lr" | awk '{print $1}')"; behind="$(printf '%s' "$lr" | awk '{print $2}')"; }
 fi
-dirty="$(git -C "$top" status --porcelain -uno 2>/dev/null | wc -l | tr -d ' ')"
+dirty="$(afx_cc_status "$top" -uno | wc -l | tr -d ' ')"
+casecol="$(afx_cc_artifacts "$top" | grep -c .)"; casecol="${casecol:-0}"   # tracked paths that differ only in case: one always looks modified on this disk
 untracked="$(git -C "$top" status --porcelain 2>/dev/null | grep -c '^??')"; untracked="${untracked:-0}"
 
 verdict=""; action="none"; v() { verdict="${verdict:+$verdict+}$1"; }
@@ -115,8 +132,16 @@ if [ "$kind" = checkout ]; then
   [ "$behind" -gt 0 ] && [ "$branch" = "$mainname" ] && v BEHIND
   [ "$ahead" -gt 0 ] && [ "$branch" = "$mainname" ] && v DIVERGED
   { [ "$dirty" -gt 0 ] || [ "$untracked" -gt 0 ]; } && v DIRTY
-  # a wip branch parked in a main checkout, clean and not behind, is tolerated
-  case "$branch" in wip/*) [ "$verdict" = OFFMAIN ] && [ "$behind" = 0 ] && [ "$dirty" = 0 ] && [ "$untracked" = 0 ] && verdict="" ;; esac
+  # Single-clone rule (2026-11-25): wip/* is the task branch afx-start.sh creates in the clone itself, so editing, uncommitted
+  # work and being behind main are normal there (afx-land merges main before gating), exactly like replit/* on Replit.
+  case "$branch" in wip/*) verdict=""; [ "$behind" -gt 0 ] && v WORKTREE_BEHIND ;; esac
+  # Replit: replit/* is the task branch afx-start.sh creates in the workspace checkout. Editing, uncommitted work and
+  # being behind main are normal there (afx-land merges main before gating), so none of it is a violation.
+  if [ "$mode" = replit ]; then
+    case "$branch" in replit/*)
+      verdict=""; [ "$behind" -gt 0 ] && v WORKTREE_BEHIND ;;
+    esac
+  fi
   # fast-forward: clean main, behind, nothing ahead, no tracked changes
   if [ "$FF" = 1 ] && [ "$branch" = "$mainname" ] && [ "$behind" -gt 0 ] && [ "$ahead" = 0 ] && [ "$dirty" = 0 ]; then
     if git -C "$top" merge --ff-only -q "$basebr" >/dev/null 2>&1; then
@@ -131,14 +156,15 @@ fi
 [ -z "$verdict" ] && verdict=OK
 case "$verdict" in
   OK) action="none" ;;
-  WORKTREE_BEHIND) action="behind origin/main by $behind: afx-land.sh merges main before gating; or git merge origin/main in this worktree" ;;
-  *DIVERGED*) action="this main checkout has $ahead local commit(s) not on origin/main: never commit on main. Keep them on a worktree branch (afx-ai start $repo <topic>, cherry-pick), then run afx-sync-clones.sh" ;;
-  *DIRTY*) action="main checkout has $dirty changed and $untracked untracked path(s): do not work here. Work only in a worktree (afx-ai start $repo <topic>); then afx-sync-clones.sh" ;;
-  *OFFMAIN*) action="main checkout is on '$branch': a main checkout stays on main. Work only in a worktree (afx-ai start $repo <topic>); then run afx-sync-clones.sh" ;;
-  *BEHIND*) action="main is $behind behind $basebr: run afx-sync-clones.sh (or afx-workspace-status.sh --ff), and work only in a worktree" ;;
+  WORKTREE_BEHIND) action="behind origin/main by $behind: nothing to do, afx-land.sh merges main before gating; or git merge origin/main here" ;;
+  *DIVERGED*) action="this main checkout has $ahead local commit(s) not on origin/main: never commit on main. Keep them on a task branch ($startcmd, cherry-pick), then run afx-sync-clones.sh" ;;
+  *DIRTY*) action="main checkout has $dirty changed and $untracked untracked path(s): do not work here. Work $workwhere: run $startcmd; then afx-sync-clones.sh" ;;
+  *OFFMAIN*) action="main checkout is on '$branch': a main checkout stays on main. Work $workwhere: run $startcmd; then afx-sync-clones.sh" ;;
+  *BEHIND*) action="main is $behind behind $basebr: run afx-sync-clones.sh (or afx-workspace-status.sh --ff), and work $workwhere" ;;
 esac
 [ "$fetched" = failed ] && action="$action (fetch failed: ref may be stale)"
 ffnote="${ffnote:-}"
+[ "$casecol" -gt 0 ] && ffnote="${ffnote:+$ffnote; }CASE-COLLISION: $casecol tracked path(s) differ only in case and show as modified on this disk (both blobs are in HEAD; not counted as dirty)"
 
 if [ "$JSON" = 1 ]; then
   emit_json "$repo" "$top" "$kind" "$branch" "$head" "$ahead" "$behind" "$dirty" "$untracked" "$verdict" "${ffnote:+$ffnote; }$action" "$fetched"

@@ -4,7 +4,7 @@
 # Works identically whether the commit comes from Claude Code, Cursor,
 # Replit's shell, or a bare terminal — it's the repo's own git config doing
 # the enforcing, not any one tool. Same file, byte-for-byte, across the hub,
-# afx-template and every venture repo — a fix here is a fix everywhere once
+# afx-template, the ventures — a fix here is a fix everywhere once
 # afx-hooks-install.sh is re-run.
 #
 # Skip for a deliberate one-off: AFX_HOOKS_SKIP=1 git commit ...
@@ -19,7 +19,7 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
 # --- L-010 / L-011: never let worktree/build/dependency output land in a commit ---
 # `git add -A`/`.` in a worktree-based repo has swept in a SIBLING worktree's
 # embedded .git dir, a full local Xcode archive/export (.xcarchive, tens of
-# MB), and node_modules before (2026-09-24 — caught one review
+# MB), and node_modules before (a venture repo, 2026-09-24 — caught one review
 # step before landing on origin/main). This blocks those specific path
 # patterns from ever being committed, regardless of how they got staged, so
 # the mistake can't repeat even on a session that doesn't remember the rule.
@@ -52,17 +52,28 @@ fi
 # Carried over from a venture's legacy scripts/git-hooks/pre-commit (#77), which
 # core.hooksPath=.githooks bypasses; now every AFX repo gets both trip-wires.
 # The secret scan is a fast check for obvious pasted keys, not a real scanner.
-_AFX_SECRET_RE='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIzaSy[0-9A-Za-z_-]{33}|xox[baprs]-[0-9A-Za-z-]{10,72}|gh[pousr]_[0-9A-Za-z]{36,}|sk-[A-Za-z0-9]{20,}|sk_live_[0-9A-Za-z]{20,}|rk_live_[0-9A-Za-z]{20,}'
+_AFX_SECRET_RE='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIzaSy[0-9A-Za-z_-]{33}|xox[baprs]-[0-9A-Za-z-]{10,72}|gh[pousr]_[0-9A-Za-z]{36,}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9]{20,}|sk_live_[0-9A-Za-z]{20,}|rk_live_[0-9A-Za-z]{20,}'
 if [ -n "$STAGED" ]; then
   _CONFLICT=""; _SECRET=""
+  _MERGE_HEAD=""; [ -f "$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)" ] && _MERGE_HEAD="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in *.png|*.jpg|*.jpeg|*.webp|*.gif|*.ico|*.pdf|*.woff|*.woff2|*.ttf|*.otf|*.zip|*.ipa) continue ;; esac
     _BLOB="$(git show ":$f" 2>/dev/null)" || continue
     printf '%s\n' "$_BLOB" | grep -qE '^(<<<<<<<|>>>>>>>)( |$)' && _CONFLICT="${_CONFLICT}  $f
 "
-    printf '%s\n' "$_BLOB" | grep -qE -- "$_AFX_SECRET_RE" && _SECRET="${_SECRET}  $f
-"
+    # Merge commit: a file whose staged blob is byte-identical to the one in HEAD or MERGE_HEAD arrived unchanged from a branch that was
+    # already scanned and reviewed, so it has no new content to scan (2026-11-09: a pasted transcript already on main blocked every merge of
+    # main). Anything the merge itself changes or adds is still scanned. The conflict-marker scan above is never skipped.
+    _SKIP_SECRET=0
+    if [ -n "$_MERGE_HEAD" ]; then
+      _SBLOB="$(git rev-parse -q --verify ":$f" 2>/dev/null)"
+      for _P in HEAD "$_MERGE_HEAD"; do
+        [ -n "$_SBLOB" ] && [ "$(git rev-parse -q --verify "$_P:$f" 2>/dev/null)" = "$_SBLOB" ] && _SKIP_SECRET=1
+      done
+    fi
+    [ "$_SKIP_SECRET" = 1 ] || { printf '%s\n' "$_BLOB" | grep -qE -- "$_AFX_SECRET_RE" && _SECRET="${_SECRET}  $f
+"; }
   done <<AFXEOF
 $STAGED
 AFXEOF
@@ -83,10 +94,16 @@ fi
 # bare-cd lint — see scripts/afx-guard/afx-guard-lint.sh, the single local
 # gate entry point for these checks). Scoped to staged changes under
 # scripts/afx-guard so an unrelated commit elsewhere in a large monorepo
-# never pays for a repo-wide scan.
+# never pays for a repo-wide scan. Only the STAGED files under scripts/afx-guard
+# are linted (--files): linting the whole 500+ file folder took 30+ minutes per
+# commit on Windows. The remote gate still runs the full-folder lint.
 if [ -n "$STAGED" ] && printf '%s\n' "$STAGED" | grep -q '^scripts/afx-guard/' \
    && [ -x "$ROOT/scripts/afx-guard/afx-guard-lint.sh" ]; then
-  if ! "$ROOT/scripts/afx-guard/afx-guard-lint.sh" "$ROOT/scripts/afx-guard"; then
+  GUARD_STAGED=()
+  while IFS= read -r p; do
+    [ -n "$p" ] && GUARD_STAGED+=("$ROOT/$p")
+  done < <(printf '%s\n' "$STAGED" | grep '^scripts/afx-guard/')
+  if ! "$ROOT/scripts/afx-guard/afx-guard-lint.sh" --files "${GUARD_STAGED[@]}"; then
     echo "" >&2
     echo "Commit blocked by afx-guard-lint (see above — A-XPLAT-12/13)." >&2
     echo "Fix the finding, or if it's a deliberate exception:" >&2

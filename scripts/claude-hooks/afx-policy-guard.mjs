@@ -9,6 +9,7 @@
 //   PreToolUse  Agent|Task   R18: explicit model, haiku|sonnet only (higher needs owner approval)
 //   PreToolUse  Bash|PowerShell  R19: model calls (claude -p, codex exec) are recorded in SPEND.log; blocking is opt-in (spend_guard=block)
 //   PreToolUse  Write|Edit   live secrets in file content
+//   PreToolUse  Write|Edit   shared contract files (registry/contract-paths.txt): auto-claim, refuse when another live session holds it
 //   PostToolUse Write|Edit   release-claims files → remind the afx-release-claims process
 //   Stop                     worktree dirty or unpushed → ask to push before ending (once)
 //   SubagentStop             token-ledger line (tokens summed from the agent transcript)
@@ -19,8 +20,27 @@
 import { readFileSync, appendFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join, dirname, resolve, basename } from "node:path";
+import { join, dirname, resolve, basename, sep } from "node:path";
+import { join as __afxJoin } from "node:path";
+import { existsSync as __afxExists } from "node:fs";
+import { homedir as __afxHomedir } from "node:os";
+// afx_home resolver, inlined on purpose: hooks are installed alone (~/.claude/hooks/afx-guard/), so no sibling import.
+// Same rule as afx-home.sh's fallback: an existing <root>/<group>/<key> wins, else the legacy <root>/<key>.
+function afxHome(key, sub = "", opts = {}) {
+  const env = opts.env || process.env;
+  const root = env.AFX_HOME_ROOT || __afxJoin(opts.home || env.HOME || env.USERPROFILE || __afxHomedir(), ".afx");
+  if (key === "root") return sub ? __afxJoin(root, sub) : root;
+  for (const g of ["state", "logs", "secrets", "guard", "cache", "set-aside"]) {
+    const p = __afxJoin(root, g, key);
+    if (__afxExists(p)) return sub ? __afxJoin(p, sub) : p;
+  }
+  return sub ? __afxJoin(root, key, sub) : __afxJoin(root, key);
+}
+// Optional module: if it is not installed next to this file the guard must still work (static import would crash the whole hook).
+let stopReportChecks = () => ({});
+try { ({ stopReportChecks } = await import("./afx-stop-checks.mjs")); } catch { /* fail open */ }
 
 const HOME = homedir();
 const GUARD_DIR = dirname(fileURLToPath(import.meta.url));
@@ -39,15 +59,24 @@ function cfgGet(k, neutral) {
   return neutral;
 }
 export const DEFAULT_ROOT = join(HOME, cfgGet(process.platform === "win32" ? "clonesRootWindows" : "clonesRootMac", "~/afx/clones").replace(/^~[\\/]?/, ""));
-const CLONES = process.env.AFX_CLONES_ROOT || confKey("root") || DEFAULT_ROOT;
+const CLONES = process.env.AFX_CLONES_ROOT || confKey("clones") || confKey("root") || DEFAULT_ROOT;   // machine.conf clones= (2026-11-19, one clones root per machine) wins over the older root=
 // The folder that holds the clones folder (the "projects root") is protected from rm -rf by name, whatever the install calls it.
 export function projectsRootRe(name) {
   if (!/^[\w .-]{2,}$/.test(name || "")) return null;
   return new RegExp("\\brm\\s+(-\\w*r\\w*f|-\\w*f\\w*r|-r\\s+-f|-f\\s+-r)\\b[^|;&]*[/\\s\"']" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(/|\\s|$|[\"'])");
 }
 const PROJECTS_ROOT_RE = projectsRootRe(basename(dirname(CLONES)));
-// machine.conf hub=: this machine's afx-hub clone. Flat layouts default to <root>/afx-holding-group; nested ones (Lenovo) set it.
-const HUB = process.env.AFX_HUB || confKey("hub") || join(CLONES, "afx-holding-group");
+// This machine's hub clone. GitHub renamed afx-holding-group to afx-hub (2026-10-14) but clone folders still differ by machine, so look for
+// either name (afx-hub first). machine.conf hub= wins when that folder exists (nested layouts such as the Lenovo set it). Same order as
+// scripts/afx-guard/afx-hub-path.sh; keep the two in step (afx-hub-path.test.sh and the resolveHub tests pin it).
+export const HUB_LEGACY_NAMES = ["afx-holding-group"];   // name-lint: ok
+export function resolveHub(clones, { env = process.env.AFX_HUB, conf = confKey("hub"), exists = existsSync } = {}) {
+  if (env) return env;
+  if (conf && exists(conf)) return conf;
+  for (const n of ["afx-hub", ...HUB_LEGACY_NAMES]) { const p = join(clones, n); if (exists(p)) return p; }
+  return conf || join(clones, "afx-hub");
+}
+const HUB = resolveHub(CLONES);
 const AFX = process.env.AFX_ROOT || dirname(CLONES);
 const READINESS = join(AFX, "_readiness");
 const FREEZE_FILE = join(CLONES, ".caches", "afx-freeze");
@@ -71,7 +100,7 @@ const ti = input.tool_input || {};
 // so this is inline: a const arrow function is not usable before its definition at module load).
 const cwd = String(input.cwd || process.cwd()).replace(/\\/g, "/");
 
-const block = (msg) => { process.stderr.write(`AFX policy: ${msg}\n`); process.exit(2); };
+const block = (msg) => { process.stderr.write(`AFX policy: ${String(msg).replace(/\s*\n\s*/g, " ").trim()}\n`); process.exit(2); }; // one line: a long block message is re-read every turn (token-efficiency rule)
 const log = (file, line) => { try { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, line + "\n"); } catch {} };
 const stamp = () => new Date().toISOString().replace("T", " ").slice(0, 16);
 const git = (dir, ...args) => { try { return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 8000 }).trim(); } catch { return null; } };
@@ -175,6 +204,8 @@ const SPEND_CODEX = new RegExp(`${CALL_AT}["']?(?:[^\\s"';|&]*[\\\\/])?codex(?:\
 const SPEND_VIA = /\b(?:xargs|parallel|timeout|nohup|env|sudo|time|start|do|then|else)\b[^\n;&|]*?\s["']?(?:[^\s"';|&]*[\\/])?claude(?:\.exe|\.cmd)?["']?\s+(?:[^\n;&|]*?\s)?(?:-p|--print)(?=\s|$)/im;
 export function spendCall(t) { return SPEND_CLAUDE.test(t) || SPEND_CODEX.test(t) || SPEND_VIA.test(t); }
 const LOOPY = /\b(?:for|foreach|while|until)\b|ForEach-Object|\b\d+\.\.\$?\w+|\bseq\s|\bxargs\b|\bparallel\b/i;
+// A test file may quote model calls in its fixtures (this guard's own test does); running it makes none (false positive 2026-10-26).
+const isTestFileRef = (r) => /\.test\.[A-Za-z]+$|(?:^|[\\/])tests?[\\/]/.test(r);
 const SCRIPT_REF = /[^\s"'&;|()<>`]+\.(?:ps1|sh|bash|py|mjs|cjs|js|cmd|bat)\b/gi;
 const stripComments = (t) => t.split("\n").filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
 function expandPath(p, dir) {
@@ -191,7 +222,7 @@ export const SPEND_BLOCK = "R19 (strict mode, opted in by the owner in machine.c
 export function spendCheck(c, dir = cwd, io = defaultSpendIo, approvedNow = () => { try { return approvalState(readFileSync(SPEND_APPROVALS, "utf8"), "spend"); } catch { return false; } }) {
   const direct = spendCall(c);
   let script = null;
-  for (const ref of (c.match(SCRIPT_REF) || []).filter((r) => executesRef(c, r)).slice(0, 6)) {
+  for (const ref of (c.match(SCRIPT_REF) || []).filter((r) => !isTestFileRef(r) && executesRef(c, r)).slice(0, 6)) {
     try {
       const f = expandPath(ref, dir);
       if (io.exists(f) && spendCall(stripComments(io.read(f)))) { script = ref; break; }
@@ -260,19 +291,153 @@ export function scriptLoopSize(text) {
   return loopSize(headers.join("\n"));
 }
 export const declaredLoop = (c) => { const m = c.match(/\[loop-ok:(\d+)\]|AFX_LOOP_OK=(\d+)|--loop-ok[= ](\d+)/); return m ? Number(m[1] || m[2] || m[3]) : 0; };
+// A command whose only real statement is the remote gate (or ssh): any `cd X`, `VAR=value`, `exit N`, comment lines and a trailing
+// `echo ...` around it are harmless, and the heavy words (pnpm, typecheck) are then only the QUOTED text it sends to Replit.
+// Splits on newline, `;`, `&&`, `||` outside quotes. Before 2026-10-26 only `cd X && VAR=v gate ...` was recognised, so
+// `cd X || exit 2`, a comment line, `bash scripts/afx-guard/afx-remote-gate.sh` or a trailing `echo EXIT` made a sanctioned remote gate look local.
+export function shellStatements(c) {
+  const stmts = []; let cur = "", q = "";
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (q) { cur += ch; if (ch === q) q = ""; else if (ch === "\\" && q === '"') { cur += c[++i] ?? ""; } continue; }
+    if (ch === "'" || ch === '"') { q = ch; cur += ch; continue; }
+    if (ch === "\n" || ch === ";" || (ch === "&" && c[i + 1] === "&") || (ch === "|" && c[i + 1] === "|")) { if (ch === "&" || ch === "|") i++; stmts.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  stmts.push(cur);
+  return stmts.map((x) => x.trim()).filter((x) => x && !x.startsWith("#"));
+}
+// ---- remote gate recognition (2026-11-07: pinned, not guessed from a filename) ----
+// A statement is a remote gate when its command word is `ssh`, the dispatcher afx-remote-gate.sh, or a WRAPPER that the hub lists by exact
+// path in registry/remote-gate-wrappers.txt AND whose file really calls afx-remote-gate.sh. A filename pattern or a word in the command
+// text proves nothing (anyone can name a script gate-locked-x.sh), so a wrapper that is not listed, missing, or whose content has no
+// call to the dispatcher is local work and stays blocked under heavy_local=none. The hub copy of this file is the source; the installed
+// copy is synced from it (afx-guard-drift-check.sh fails when they differ).
+export function wrapperListFile(env = process.env) {
+  if (env.AFX_REMOTE_GATE_WRAPPERS) return env.AFX_REMOTE_GATE_WRAPPERS;
+  return [join(GUARD_DIR, "remote-gate-wrappers.txt"), join(HUB, "scripts", "afx-guard", "registry", "remote-gate-wrappers.txt"), join(GUARD_DIR, "..", "registry", "remote-gate-wrappers.txt")].find((f) => existsSync(f)) || "";
+}
+export function loadWrapperPaths(file = wrapperListFile(), hub = HUB) {
+  const out = []; out.hubRel = [];
+  if (!file) return out;
+  let txt = ""; try { txt = readFileSync(file, "utf8"); } catch { return out; }
+  for (const raw of txt.split("\n")) {
+    const l = raw.replace(/\r$/, "").trim();
+    if (!l || l.startsWith("#")) continue;
+    const isAbs = /^([A-Za-z]:[\\/]|\/)/.test(l);
+    if (!isAbs) out.hubRel.push(l.replace(/^\.\//, ""));
+    try { out.push(realpathSync(isAbs ? l : join(hub, l))); } catch { /* listed but absent: it can never match */ }
+  }
+  return out;
+}
+// A hub-relative entry also matches the same file inside a worktree of the hub (<hub>/.claude/worktrees/<name>/<entry>): agents run from
+// worktrees. The same relative path in any OTHER folder (a venture clone, /tmp) does not match.
+function inHubWorktree(real, rels, hub = HUB) {
+  let h = ""; try { h = realpathSync(hub); } catch { return false; }
+  const pre = join(h, ".claude", "worktrees") + sep;
+  if (!real.startsWith(pre)) return false;
+  const rest = real.slice(pre.length).split(/[\\/]/);
+  return rest.length > 1 && rels.includes(rest.slice(1).join("/"));
+}
+// the file really invokes the dispatcher: a non-comment line that names afx-remote-gate.sh
+export function wrapperCallsGate(file) {
+  try { return /^[ \t]*[^#\s][^\n]*afx-remote-gate\.sh/m.test(readFileSync(file, "utf8")); } catch { return false; }
+}
+export function isPinnedWrapper(tok, dir, { list = loadWrapperPaths(), hub = HUB } = {}) {
+  if (!tok || !list.length) return false;
+  let real = ""; try { real = realpathSync(resolve(dir || cwd, tok.replace(/^["']|["']$/g, ""))); } catch { return false; }
+  return (list.includes(real) || inHubWorktree(real, list.hubRel || [], hub)) && wrapperCallsGate(real);
+}
+const ENV_ASSIGN = /^[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+/;
+// is this single statement a remote gate? `dir` is where it runs (relative wrapper paths resolve against it)
+export function isGateStmt(x, dir = cwd, opts = {}) {
+  let t = x; while (ENV_ASSIGN.test(t)) t = t.replace(ENV_ASSIGN, "");
+  t = t.replace(/^(?:bash|sh)\s+/, "");
+  const word = t.match(/^(?:"[^"]*"|'[^']*'|\S+)/)?.[0] || "";
+  if (/^ssh$/.test(word) || /(^|[\\/])afx-remote-gate\.sh$/.test(word.replace(/^["']|["']$/g, ""))) return true;
+  return isPinnedWrapper(word, dir, opts);
+}
+// index of the first gate statement, tracking `cd <dir>` statements so a relative wrapper path resolves where it will run
+function gateIndex(list, dir, opts) {
+  let cur = dir;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i].match(/^cd\s+(?:"([^"]*)"|'([^']*)'|(\S+))$/);
+    if (m) { cur = resolve(cur, m[1] ?? m[2] ?? m[3]); continue; }
+    if (isGateStmt(list[i], cur, opts)) return i;
+  }
+  return -1;
+}
+export function isRemoteGateOnly(c, dir = cwd, opts = {}) {
+  const list = shellStatements(c);
+  const PREFIX = /^(?:cd\s+\S+|[A-Za-z_]\w*=\S*|export\s+[A-Za-z_]\w*=\S*|exit\s+\d+|mkdir\s+-p\s+\S+|(?:\.|source)\s+\S+)$/;
+  const TAIL = /^echo\b[^|&]*$/;
+  const g = gateIndex(list, dir, opts);
+  if (g < 0) return false;
+  return list.slice(0, g).every((x) => PREFIX.test(x)) && list.slice(g + 1).every((x) => TAIL.test(x));
+}
+// True when a live gate-activity marker in state "holding" (written by afx-gate-slots.sh) has its cwd in this working directory or the reverse.
+export function slotHeldHere(dir, gateDir = process.env.AFX_GATE_DIR || join(CLONES, ".caches", "lead-agent")) {
+  try {
+    const here = resolve(dir || ".");
+    for (const f of readdirSync(join(gateDir, "gate-activity"))) {
+      if (!f.endsWith(".json")) continue;
+      let j; try { j = JSON.parse(readFileSync(join(gateDir, "gate-activity", f), "utf8")); } catch { continue; }
+      if (j.state !== "holding" || !j.pid) continue;
+      try { process.kill(Number(j.pid), 0); } catch { continue; }
+      const cwd = resolve(String(j.cwd || ""));
+      if (cwd === here || cwd.startsWith(here + "/") || here.startsWith(cwd + "/")) return true;
+    }
+  } catch {}
+  return false;
+}
+// 2026-11-08: read-only commands never count as heavy work. A grep, git, gh, ls, cat, cp ... segment that merely MENTIONS "pnpm run typecheck" or "tsc"
+// (a search pattern, a commit message) was blocked by the machine-busy preflight, so at load 40 an agent could not run any command. Segments are split on
+// ; && || | and newlines; a segment whose first word is a read-only tool is dropped before the heavy-work test. `cp -cR` (APFS clone of node_modules) is allowed.
+const READ_ONLY_LEAD = /^\s*(?:env\s+\S+=\S+\s+)*(?:grep|egrep|fgrep|rg|git|gh|ls|cat|head|tail|sed|awk|wc|cp|mkdir|stat|diff|jq|sort|uniq|cut|tr|date|pwd|which|file|readlink|basename|dirname|test|\[)\b/;
+export function stripReadOnlySegments(c) {
+  return splitSegments(c).filter((seg) => !READ_ONLY_LEAD.test(seg)).join(" ; ");
+}
+function splitSegments(c) {
+  const segs = []; let cur = "", q = "";
+  const s = String(c);
+  for (let i = 0; i < s.length; i++) {   // split on ; && || | newline, but never inside quotes
+    const ch = s[i];
+    if (q) { cur += ch; if (ch === q) q = ""; continue; }
+    if (ch === "'" || ch === '"') { q = ch; cur += ch; continue; }
+    if (ch === ";" || ch === "\n" || ch === "|" || (ch === "&" && s[i + 1] === "&")) { segs.push(cur); cur = ""; if (ch === "&") i++; continue; }
+    cur += ch;
+  }
+  segs.push(cur);
+  return segs;
+}
+// Heavy local work chained AFTER a remote gate (`gate; pnpm install`) is not exempted by the gate in front of it.
+export function heavyAfterGate(c, heavyRe, dir = cwd, opts = {}) {
+  const list = shellStatements(c);
+  const g = gateIndex(list, dir, opts);
+  return g >= 0 && list.slice(g + 1).some((x) => heavyRe.test(x));
+}
 // A script named in the command only matters for R19 when the command RUNS it. Reading it (grep, sed -n, cat, diff, git add) does not
 // start model calls even if the file's text mentions a model call (false positive 2026-10-23: grepping the guard's own source).
 const RUNS = "(?:bash|sh|zsh|node|python3?|tsx|pwsh|powershell|source|exec|nohup|xargs|time|env|sudo|timeout\\s+\\d+)";
+// 2026-11-13 (guard evolution): a path that is only an ARGUMENT to git (add, commit, diff, show, log, restore --staged, rm --cached, mv) or to a read-only
+// or file tool (cat, sed, grep, rg, ls, cp, mv, chmod ...) is never run by that command, and text inside quotes or a heredoc body of a git commit
+// -m / -F is a message. Such statements are dropped before the match; `bash <script>` and the wrappers in RUNS still count.
+const NOT_EXEC_LEAD = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:env\s+(?:[A-Za-z_]\w*=\S*\s+)*)?(?:git|gh|grep|egrep|fgrep|rg|ls|cat|head|tail|less|more|sed|wc|stat|file|diff|cmp|jq|echo|printf|cp|mv|chmod|basename|dirname|readlink|realpath|shasum|test|\[)(?:\s|$)/;
+const RUN_LEAD = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:bash|sh|zsh|dash|ksh|node|python3?|source|exec)\b/;
+function dropHeredocBodies(c) {   // the body of `git commit -F - <<EOF` (or cat <<EOF) is text; a body fed to a shell is code and stays
+  return String(c).replace(/^([^\n]*?)<<-?[ \t]*(['"]?)(\w+)\2([^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*(?=\n|$)/gm, (m, pre, _q, tag, post) => (RUN_LEAD.test(pre) ? m : `${pre}<<${tag}${post}`));
+}
 export function executesRef(c, ref) {
   const esc = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   c = c.replace(/\b(?:node\s+--check|node\s+-c|(?:ba)?sh\s+-n)\s+\S+/g, " "); // a syntax check parses the file, it does not run it
+  c = splitSegments(dropHeredocBodies(c)).filter((seg) => !(NOT_EXEC_LEAD.test(seg) && !/\balias\./.test(seg))).join("\n");
   return new RegExp(`(?:^[ \\t]*|[;&|(]\\s*|\\b${RUNS}\\s+(?:-\\S+\\s+)*)["']?${esc}(?![\\w.-])`, "im").test(c);
 }
 // null (no model calls in a loop), { loop } (fine: small, or declared) or { loopBlock }.
 export function loopCheck(c, dir = cwd, io = defaultSpendIo, max = 10) {
   const direct = spendCall(c);
   let scriptText = null;
-  for (const ref of (c.match(SCRIPT_REF) || []).filter((r) => executesRef(c, r)).slice(0, 6)) {
+  for (const ref of (c.match(SCRIPT_REF) || []).filter((r) => !isTestFileRef(r) && executesRef(c, r)).slice(0, 6)) {
     try { const f = expandPath(ref, dir); if (io.exists(f)) { const t = stripComments(io.read(f)); if (spendCall(t)) { scriptText = t; break; } } } catch { /* unreadable */ }
   }
   if (!direct && scriptText === null) return null;
@@ -305,11 +470,16 @@ const BASH_LIKE = /^(Bash|PowerShell)$/;
 export const isShellTool = (t) => BASH_LIKE.test(t || "");
 
 // ── Bash ────────────────────────────────────────────────────────────────────
-// Package manager of the project at `dir`: the nearest afx.config.json up the tree (`packageManager`), else pnpm (the AFX default).
+// Package manager of the project at `dir`. Order:
+//   1. the nearest afx.config.json up the tree (`packageManager`) wins when present;
+//   2. else the lockfile in the nearest directory up the tree (stopping at the git root), so npm-only repos are not blocked (2026-11-16);
+//   3. else pnpm (the AFX default).
 // Read inline, never throws: a missing or broken file can not break the hook.
 const PMS = ["npm", "pnpm", "yarn", "bun"];
+const LOCKFILE_PM = [["package-lock.json", "npm"], ["npm-shrinkwrap.json", "npm"], ["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lockb", "bun"]];
 export function projectPm(dir) {
-  let d = resolve(dir || ".");
+  const start = resolve(dir || ".");
+  let d = start;
   for (let i = 0; i < 12; i++) {
     const f = join(d, "afx.config.json");
     if (existsSync(f)) { try { const v = JSON.parse(readFileSync(f, "utf8")).packageManager; if (PMS.includes(v)) return v; } catch {} return "pnpm"; }
@@ -317,7 +487,29 @@ export function projectPm(dir) {
     if (up === d) break;
     d = up;
   }
+  d = start;
+  for (let i = 0; i < 12; i++) {
+    for (const [file, pm] of LOCKFILE_PM) if (existsSync(join(d, file))) return pm;
+    if (existsSync(join(d, ".git"))) break;
+    const up = dirname(d);
+    if (up === d) break;
+    d = up;
+  }
   return "pnpm";
+}
+// The folder a command really runs in: a leading `cd <path> &&` (or `;`) wins over the session folder.
+// Sessions start in the home or a coordinator folder (C:\Windows\System32 held a stray empty
+// package-lock.json, 2026-11-24), so judging `cd <pnpm repo> && pnpm install` by the session folder
+// blocked it as "npm only". A relative or variable path is resolved against the session folder or ignored.
+export function commandDir(c, dir) {
+  const m = String(c || "").match(/^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/);
+  if (!m) return dir;
+  let p = m[1].replace(/^["']|["']$/g, "");
+  if (/\$/.test(p)) return dir;
+  const win = p.match(/^\/([a-zA-Z])\/(.*)$/); // Git Bash /c/Users/... -> C:/Users/...
+  if (win && process.platform === "win32") p = `${win[1].toUpperCase()}:/${win[2]}`;
+  if (p.startsWith("~")) p = join(homedir(), p.slice(1));
+  return resolve(dir || ".", p);
 }
 const PM_INSTALL = {
   npm: /(^|[;&|]\s*)npm\s+(install|i|ci|add)\b/,
@@ -325,11 +517,181 @@ const PM_INSTALL = {
   pnpm: /(^|[;&|]\s*)pnpm\s+(install|i|add)\b/,
 };
 
+// ── Remote branch deletion (owner rule 2026-11-14: port, else tag, then delete) ──────────────────────────────────
+// A typed `git push --delete`, `git push :ref`, or `gh api -X DELETE .../git/refs/heads/<b>` is allowed only for ONE literal
+// branch whose live remote tip is in the remote default branch OR has an annotated archive/* tag on the REMOTE peeling to
+// exactly that sha (both checked with ls-remote/fetch now, never from a local ref). Loops, xargs, find -exec, while-read,
+// several refs in one command, globs and variables cannot be verified, so they are blocked. This only ever tightens.
+const BR_MSG = "use scripts/afx-guard/afx-branch-retire.sh (owner rule: port, else tag, then delete)";
+const gitRun = (dir, args, timeout = 20000) => { try { return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout }).trim(); } catch { return null; } };
+function remoteTipVerdict(dir, remote, br) { // null = safe to delete; string = reason it is not
+  const ls = gitRun(dir, ["ls-remote", remote, `refs/heads/${br}`]);
+  if (ls === null) return `cannot reach remote '${remote}' to verify '${br}'`;
+  const tip = ls.split(/\s+/)[0];
+  if (!tip) return null; // already gone on the remote: nothing to lose
+  const tags = gitRun(dir, ["ls-remote", "--tags", remote, "refs/tags/archive/*"]);
+  if (tags === null) return `cannot list archive tags on '${remote}'`;
+  for (const l of tags.split("\n")) { const [s, r] = l.split(/\s+/); if (s === tip && /^refs\/tags\/archive\/.+\^\{\}$/.test(r || "")) return null; }
+  const sym = gitRun(dir, ["ls-remote", "--symref", remote, "HEAD"]) || "";
+  const def = (sym.match(/^ref: refs\/heads\/(\S+)\s+HEAD/m) || [])[1] || "main";
+  const tmp = `refs/afx/guard-del-${process.pid}`;
+  let ok = false;
+  try {
+    if (gitRun(dir, ["fetch", "-q", remote, `+refs/heads/${def}:${tmp}-m`, `+refs/heads/${br}:${tmp}-b`], 60000) !== null) {
+      ok = gitRun(dir, ["merge-base", "--is-ancestor", `${tmp}-b`, `${tmp}-m`]) !== null;
+    }
+  } finally { gitRun(dir, ["update-ref", "-d", `${tmp}-m`]); gitRun(dir, ["update-ref", "-d", `${tmp}-b`]); }
+  return ok ? null : `'${br}' tip ${tip.slice(0, 9)} is not in ${remote}/${def} and has no annotated archive/* tag on the remote`;
+}
+// ── GitHub rulesets (owner rule 2026-11-14): only afx-branch-retire.sh, under the owner's toggle approval, changes a ruleset ──────
+// Blocked when typed: `gh api` with PUT/PATCH/POST/DELETE (any flag form, or an implied POST from -f/-F/--field/--input) on a path with /rulesets;
+// `curl` with such a method (or a body flag) to api.github.com .../rulesets; a GraphQL mutation naming RepositoryRuleset (gh api graphql or curl).
+// GET, list and view are allowed. A single read-only grep/rg/echo/printf that merely mentions these words is not a command run against GitHub.
+const RS_MSG = "rulesets are changed only by afx-branch-retire.sh under owner approval";
+export function rulesetEditBlock(c) {
+  const cmd = String(c || "");
+  const readOnlyMention = /^\s*(?:grep|egrep|fgrep|rg|echo|printf)\b/.test(cmd) && !/[;&|`\n<>]|\$\(/.test(cmd.replace(/^\s*\S+/, ""));
+  // a GraphQL body read from a file (--input, -F/--field name=@file, curl -d @file) cannot be inspected for a RepositoryRuleset mutation: blocked
+  if (!readOnlyMention && /\bgh\s+api\b/.test(cmd) && /\bgraphql\b/i.test(cmd) && (/(?:^|\s)--input(?:\s|=|$)/.test(cmd) || /(?:^|\s)(?:-F|--field)(?:\s+|=)?[^\s=]*=@/.test(cmd))) return RS_MSG;
+  if (!readOnlyMention && /\bcurl\b/.test(cmd) && /api\.github\.com\/graphql/i.test(cmd) && /(?:^|\s)(?:-d|--data(?:-[a-z]+)*|--json)(?:\s+|=)?["']?@/.test(cmd)) return RS_MSG;
+  // curl reading its request or its options from a file (-T/--upload-file, -K/--config) toward the GitHub graphql or rulesets API cannot be inspected: blocked
+  if (!readOnlyMention && /\bcurl\b/.test(cmd) && /api\.github\.com/i.test(cmd) && (/\/graphql\b/i.test(cmd) || /\/rulesets?\b/i.test(cmd)) && /(?:^|\s)(?:-[sSfLkvi]*[TK]|--upload-file|--config)(?=\s|=|["'@\w.\/~-]|$)/.test(cmd)) return RS_MSG;
+  if (!/rulesets?\b/i.test(cmd) && !/RepositoryRuleset/i.test(cmd)) return null;
+  if (readOnlyMention) return null;
+  const write = /(?:^|\s)-[A-Za-z]*X\s*=?\s*["']?(?:PUT|PATCH|POST|DELETE)\b|--(?:method|request)(?:\s+|=)["']?(?:PUT|PATCH|POST|DELETE)\b/i.test(cmd);
+  const explicitGet = /(?:^|\s)-[A-Za-z]*X\s*=?\s*["']?GET\b|--(?:method|request)(?:\s+|=)["']?GET\b/i.test(cmd);
+  if (/\bgh\s+api\b/.test(cmd)) {
+    if (/\bgraphql\b/i.test(cmd) && /\bmutation\b/i.test(cmd) && /RepositoryRuleset/i.test(cmd)) return RS_MSG;
+    if (/\/rulesets?\b/i.test(cmd) || /[$`]/.test(cmd) && /rulesets/i.test(cmd)) {
+      const body = /(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/.test(cmd) || /(?:^|\s)-[fF][A-Za-z_]+=/.test(cmd);
+      if (write || (body && !explicitGet)) return RS_MSG;
+    }
+  }
+  if (/\bcurl\b/.test(cmd) && /api\.github\.com/i.test(cmd)) {
+    if (/\bgraphql\b/i.test(cmd) && /\bmutation\b/i.test(cmd) && /RepositoryRuleset/i.test(cmd)) return RS_MSG;
+    if (/\/rulesets?\b/i.test(cmd)) {
+      const body = /(?:^|\s)-[A-Za-z]*[dFT]/.test(cmd) || /(?:^|\s)(?:--data(?:-[a-z]+)*|--form(?:-string)?|--upload-file|--json)(?:\s|=|["'@]|$)/.test(cmd);   // glued short flags too: -d@f, -d'{}', -sd@f
+      if (write || (body && !explicitGet)) return RS_MSG;
+    }
+  }
+  return null;
+}
+export function branchDeleteBlock(c, dir) {
+  const why = (r) => `${r}: ${BR_MSG}`;
+  // shapes that can never be verified per branch: always blocked
+  // Round 4 (2026-11-14): any NAME= occurrence anywhere fails closed (env/sudo/declare/nice/timeout/xargs/... prefixes all covered);
+  // the only exception is a single read-only grep/rg/echo/printf with no chaining. Split names ($A"_SKIP"=1, $'..'=1) are a known
+  // limit of a regex guard (documented in GIT_MAINTENANCE.md), not chased here.
+  if (/\b(AFX_HOOKS_SKIP|TRUNK_SYNC_SKIP_GUARD|AFX_HOOKS_PROTECTED_BRANCHES)=/.test(c) && !(/^\s*(?:grep|egrep|fgrep|rg|echo|printf)\b/.test(c) && !/[;&|`\n<>]|\$\(|(?:^|\s)(?:env|sudo|export|declare|typeset|local|readonly|xargs|eval|bash|sh|zsh)(?=\s|$)/.test(c.replace(/^\s*\S+/, "")))) return why("the hook-disabling env names (AFX_HOOKS_SKIP, TRUNK_SYNC_SKIP_GUARD, AFX_HOOKS_PROTECTED_BRANCHES) may not be set in a typed command (like --no-verify)");
+  if (/\bgh\s+release\s+delete\b[^\n|;&]*--cleanup-tag/.test(c)) return why("gh release delete --cleanup-tag deletes the tag");
+  if (/\bgh\s+api\b/.test(c) && /(?:-X\s*|-X=|--method[\s=]+)["']?DELETE\b/i.test(c) && /[$`]/.test(c)) return why("a gh api DELETE whose path is not a verifiable literal (variable, backtick or $( ))");
+  if (/\bgit\b[^\n|;&]*\bpush\b[^\n|;&]*\s--(mi(r(r(o(r)?)?)?)?|pru(n(e)?)?)\b/.test(c)) return why("git push --mirror/--prune deletes remote refs in bulk");
+  if (/\bgh\s+pr\s+merge\b[^\n|;&]*(--delete-branch(?!=(false|0))|\s-[a-zA-Z]*d\b)/.test(c)) return why("gh pr merge --delete-branch deletes the branch unverified (afx-land.sh does its own checked cleanup)");
+  if (/\bgh\s+api\b[\s\S]*\bgraphql\b[\s\S]*\bdeleteRef\b/i.test(c)) return why("a GraphQL deleteRef mutation");
+  if (/\bcurl\b/.test(c) && /(?:-X\s*|--request[\s=]+)["']?DELETE\b/i.test(c) && /github|refs/i.test(c)) return why("a raw REST DELETE with curl (any DELETE to github, or on refs)");
+  const isGhDel = (t) => /\bgh\s+api\b/.test(t) && /git\/refs\/(heads|tags)\//i.test(t) && /(?:-X\s*|-X=|--method[\s=]+)["']?DELETE\b/i.test(t);
+  const pushDel = /\bgit\b[^\n|;&]*\bpush\b[^\n|;&]*(\s--del(e(t(e)?)?)?\b|\s-[a-zA-Z]*d\b|\s["']?\+?:[^\s:"'])/;
+  if (!pushDel.test(c) && !c.split(/\n|;|&&|\|\|?/).some(isGhDel)) return null;
+  if (/\b(for|while|until)\b[\s\S]*\bdo\b|\bxargs\b|\bparallel\b|-exec(dir)?\b|\|\s*while\b|\bread\s+-r?\s*\w+/.test(c)) return why("raw deletion inside a loop/xargs/find -exec/while-read cannot be verified per branch");
+  const segs = c.split(/\n|;|&&|\|\|?/).filter((s) => pushDel.test(s) || isGhDel(s));
+  if (segs.length > 1) return why("several remote deletions in one command");
+  const s = segs[0];
+  let d = dir; const cm = s.match(/\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)/); if (cm) d = cm[1].replace(/^["']|["']$/g, "");
+  const refs = []; let remote = "origin";
+  if (isGhDel(s)) {
+    const m = s.match(/repos\/([^/\s]+\/[^/\s]+)\/git\/refs\/heads\/(\S+)/);
+    if (!m) return why("gh api ref deletion with an unreadable path");
+    const url = gitRun(d, ["remote", "get-url", "origin"]) || "";
+    const have = url.replace(/\.git\/?$/, "").replace(/^.*[:/]([^/:]+\/[^/]+)$/, "$1").toLowerCase();
+    if (have !== m[1].toLowerCase().replace(/\.git$/, "")) return why(`gh api targets ${m[1]}, which is not this clone's origin, so the tip cannot be verified`);
+    refs.push(m[2].replace(/^["']|["']$/g, ""));
+  } else {
+    // a redirection ends the push arguments: `2>&1`, `>/dev/null` are not refs (2026-11-30: one claim ref with 2>&1 read as "several refs")
+    const toks = s.slice(s.search(/\bpush\b/) + 4).trim().split(/\s+/).filter(Boolean);
+    const stop = toks.findIndex((t) => /^(\d*[<>]|&>)/.test(t));
+    const after = stop < 0 ? toks : toks.slice(0, stop);
+    const del = after.some((t) => /^--del(e(t(e)?)?)?$/.test(t) || /^-[a-zA-Z]*d$/.test(t));
+    const nonflag = after.filter((t) => !/^-/.test(t));
+    remote = (nonflag[0] || "origin").replace(/^["']|["']$/g, "");
+    for (const t of nonflag.slice(1)) {
+      const r = t.replace(/^["']|["']$/g, "");
+      if (del) refs.push(r.replace(/^refs\/heads\//, ""));
+      else if (/^\+?:/.test(r)) refs.push(r.replace(/^\+?:/, "").replace(/^refs\/heads\//, ""));
+    }
+  }
+  if (refs.length === 0) return why("a remote deletion with no readable ref");
+  if (refs.length > 1) return why("several refs deleted in one command");
+  const br = refs[0];
+  if (/[$`*?{}\[\]]/.test(br) || /[$`]/.test(remote)) return why("the ref or remote is a variable/glob, so it cannot be verified");
+  if (/^refs\/tags\/|^tags\/|^archive\//.test(br)) return why("tags (archive/* tags are the only copy of retired work) are never deleted by hand");
+  // coordination refs hold no work: a claim (afx-claim.sh) or a landing-queue ticket may be deleted by hand, one at a time
+  if (/^refs\/afx\/(claims|land-queue)\/[^\s]+$/.test(br)) return null;
+  // every other full ref that is not a branch (refs/afx/snapshot/*, the crash and recovery copies) was checked as a branch name and read as "already gone"
+  if (/^refs\//.test(br) && !/^refs\/heads\//.test(br)) return why(`${br} is not a branch: recovery refs (refs/afx/snapshot/*, refs/afx/*) are never deleted by hand`);
+  const r = remoteTipVerdict(d, remote, br);
+  return r ? why(`refusing to delete ${r}`) : null;
+}
+
+// True when a (message-stripped) shell command would write model-approvals.txt or run afx-approve-model. Reading either is not a write.
+const APPROVALS_FILE = "model-approvals\\.txt";
+const APPROVALS_WRITE_RE = new RegExp(`>>?\\s*["']?\\S*${APPROVALS_FILE}|\\btee\\s+(?:-a\\s+)?["']?\\S*${APPROVALS_FILE}|\\b(?:sed\\s+-i\\S*|rm|mv|cp|truncate|ln|install|chmod|chown|chflags|touch|sponge|rsync|ditto|ex|ed|vi|vim|nano|unlink)\\b[^|;&]*${APPROVALS_FILE}|\\bdd\\b[^|;&]*\\bof=\\S*${APPROVALS_FILE}|\\b(?:python3?|node|perl|ruby|php|osascript|awk|gawk)\\b[\\s\\S]*${APPROVALS_FILE}`);
+const APPROVE_RUN_RE = /(?:^|[;&|(]\s*|\bsudo\s+|\b(?:bash|sh|zsh|source|exec|env|xargs|nohup|command)\s+(?:-\S+\s+)*|(?:^|\s)\.\s+)(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)*["']?\S*afx-approve-model/;
+export function approvalsWrite(c) { return APPROVALS_WRITE_RE.test(c) || APPROVE_RUN_RE.test(c); }
+
+
+// R88 (2026-11-29): a commit on a wip/* branch carries `Sprint: <ROW-ID>`. Mode: AFX_SPRINT_TRAILER=warn|block|off, else the flag file ~/.afx/sprint-trailer-mode, else
+// warn until AFX_SPRINT_GRACE_UNTIL (default 2026-12-06, the short grace period) and block after. Exempt: merge commits, revert/fixup, the agent-rules sync, lockfile
+// regeneration, afx-land's own merge-main and the sprint stamp itself. The same rule is the commit-msg git hook (githooks/commit-msg) and afx-commit.sh adds the trailer.
+let sprintWarn = "";
+export function sprintTrailerMode(env = process.env, now = new Date(), readFlag = () => { try { return readFileSync(afxHome("sprint-trailer-mode", "", { home: HOME }), "utf8").trim(); } catch { return ""; } }) {
+  const v = (env.AFX_SPRINT_TRAILER || readFlag() || "").toLowerCase();
+  if (["warn", "block", "off"].includes(v)) return v;
+  return now.toISOString().slice(0, 10) < (env.AFX_SPRINT_GRACE_UNTIL || "2026-12-06") ? "warn" : "block";
+}
+export const SPRINT_EXEMPT_SUBJECT = /^(Merge\b|Revert\b|fixup!|squash!|sprint: stamp|afx-land: merge|chore\(lockfile\)|chore: (regenerate|update|refresh) (the )?lockfile|.*\bagent[- ]rules\b)/i;
+export function sprintTrailerCheck(cmd, dir, { branch = (d) => git(d, "symbolic-ref", "-q", "--short", "HEAD"), mode = sprintTrailerMode() } = {}) {
+  const c = String(cmd);
+  if (mode === "off" || !/\bgit\b[^|;&\n]*\bcommit\b/.test(c) || !/(\s-[a-zA-Z]*m\b|\s--message\b)/.test(c)) return null;
+  const br = branch(commandDir(c, dir)) || ""; if (!/^wip\//.test(br)) return null;
+  if (/^\s*Sprint:\s*[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)+/im.test(c)) return null;
+  const subj = (/(?:-m|--message)[ =]+(?:"([^"\n]*)|'([^'\n]*)|(\S+))/.exec(c) || []).slice(1).find(Boolean) || "";
+  if (SPRINT_EXEMPT_SUBJECT.test(subj) || /\s--amend\b/.test(c) && /--no-edit/.test(c)) return null;
+  const msg = `R88: this commit on ${br} has no "Sprint: <ROW-ID>" trailer. Add the line (the row from afx-start.sh --row, or afx-sprint.sh start <ROW-ID> --branch ${br}); afx-commit.sh adds it for you.`;
+  return mode === "block" ? { block: msg } : { warn: `${msg} Warn mode now; it blocks after ${process.env.AFX_SPRINT_GRACE_UNTIL || "2026-12-06"} (flag: ~/.afx/sprint-trailer-mode, AFX_SPRINT_TRAILER=off|warn|block).` };
+}
+// Stop hook (R88): list the session repo's stale sprint rows (In progress, no commit on the branch for 2 h), at most every 10 minutes. Never blocks, fails open.
+function sprintStaleNote(root) {
+  try {
+    const stamp = afxHome("sprint-stop.ts", "", { home: HOME });
+    try { if (Date.now() - Number(readFileSync(stamp, "utf8")) < 600000) return ""; } catch { /* first run */ }
+    mkdirSync(dirname(stamp), { recursive: true }); writeFileSync(stamp, String(Date.now()));
+    const tool = join(HUB || root, "scripts", "afx-guard", "afx-sprint.mjs");
+    if (!existsSync(tool) || !root) return "";
+    return execFileSync(process.execPath, [tool, "status", "--stale", "2h", "--brief", "--repos", basename(root)], { encoding: "utf8", timeout: 12000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch { return ""; }
+}
+
+// Prod freeze (lifecycle control G4, R84 g). Inline copy of the engine's read (afx-freeze-state.mjs): this hook is installed alone, with no sibling imports.
+// Returns the freeze record when prod-db is frozen (an unreadable file fails closed), else null.
+export function prodFreeze(env = process.env, now = Date.now()) {
+  const file = env.AFX_FREEZE_FILE || join(env.AFX_STATE_DIR || afxHome("state", "", { home: HOME }), "freeze.json");
+  if (!existsSync(file)) return null;
+  let j; try { j = JSON.parse(readFileSync(file, "utf8")); } catch { return { file, until: "unknown", reason: "freeze file unreadable" }; }
+  const t = Date.parse(j.until);
+  if (!Number.isFinite(t)) return { file, until: String(j.until), reason: "freeze file has no valid until" };
+  if (t <= now) return null;
+  if (Array.isArray(j.scope) && !j.scope.includes("prod-db")) return null;
+  return { file, until: j.until, reason: j.reason || "" };
+}
+
 export function checkBash(cmd, dir = cwd) {
+  { const stc = sprintTrailerCheck(cmd, dir); sprintWarn = stc?.warn || ""; if (stc?.block) return { block: stc.block }; }
   const c = stripMessageArgs(stripDataHeredocs(cmd)).replace(/\\\n/g, " ");
   // R18: only the owner grants model approvals (their typed prompt or a `!` command, neither of
   // which is a tool call). No AFX_OWNER_OK escape: an agent must never approve its own model.
-  if (/model-approvals\.txt|afx-approve-model/.test(c)) return { block: "R18: model approvals are the owner's to grant: ask them to type `approve-model <model> <N>d|standing <reason>` in the prompt" };
+  // 2026-11-16: only WRITES are blocked (redirect, tee, sed -i, cp, mv, rm, ... targeting the file, or running afx-approve-model); read-only
+  // `cat`/`grep`/`ls` on either name is allowed so agents can see which models are approved. No escape for writes.
+  if (approvalsWrite(c)) return { block:"R18: model approvals are the owner's to grant: ask them to type `approve-model <model> <N>d|standing <reason>` in the prompt" };
   // The guards protect themselves (2026-10-08): the installed hook scripts, the approval ledgers and
   // the peer controls are written only by the owner (afx-install-claude-hooks.sh or a `!` command,
   // neither of which is a tool call). An agent overwrote the installed guard with a plain `cp`
@@ -356,8 +718,12 @@ export function checkBash(cmd, dir = cwd) {
     return ownerSaid(words) ? { override: true }
       : { block: `AFX_OWNER_OK must quote words the owner actually typed in the last 24h ("${words.slice(0, 60)}" isn't in the owner prompt log). Ask the owner in chat` };
   }
+  if (/afx-remote-ops(\.sh)?\b/.test(c) && /(^|\s)--prod\b/.test(c)) {
+    const fz = prodFreeze();
+    if (fz) return { block: `prod freeze: the prod database is frozen until ${fz.until} (${fz.reason}). Flag file: ${fz.file}. afx-remote-ops --prod is refused while it is on; lift it with afx-freeze.sh clear (owner or the session that set it)` };
+  }
   const PROT = "(owner-prompts\\.log|model-approvals\\.txt|spend-approvals\\.txt|replit-ops-ledger\\.jsonl|prod-approvals)";
-  if (new RegExp(`>>?\\s*["']?\\S*${PROT}|\\btee\\s+(-a\\s+)?["']?\\S*${PROT}|\\b(sed\\s+-i\\S*|rm|mv|cp|truncate|ln)\\b[^|;&]*${PROT}`).test(c)) {
+  if (new RegExp(`>>?\\s*["']?\\S*${PROT}|\\btee\\s+(-a\\s+)?["']?\\S*${PROT}|\\b(sed\\s+-i\\S*|rm|mv|cp|truncate|ln|install|chmod|chown|chflags|touch|sponge|rsync|ex|ed|vi|vim|nano)\\b[^|;&]*${PROT}|\\bdd\\b[^|;&]*\\bof=\\S*${PROT}|\\b(python3?|node|perl|ruby|php|osascript|awk|gawk)\\b[\\s\\S]*${PROT}`).test(c)) {
     return { block: "the owner prompt log and model approvals are written only by the owner's own prompts" };
   }
   // Commands that only run on a remote host are judged there, not here.
@@ -367,7 +733,7 @@ export function checkBash(cmd, dir = cwd) {
   // ../../scripts/afx-guard/afx-remote-gate.sh HUB b 'tsc'`) is still recognised. A real local
   // command before it (e.g. `pnpm install && afx-remote-gate.sh …`) is NOT a benign prefix and
   // still blocks, because `pnpm install` is local heavy work.
-  const remoteOnly = /^\s*((?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)*)(ssh|\S*afx-remote-gate\.sh)\b/.test(c);
+  const remoteOnly = /^\s*((?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)*)(ssh|\S*afx-remote-gate\.sh)\b/.test(c) || isRemoteGateOnly(c, dir);
   // Ad-hoc ssh to a Replit workspace: read-only probes are fine; anything that writes, runs code or touches
   // git state must go through afx-remote-ops.sh / afx-remote-gate.sh (ledger, locks, dry-run, masking).
   const adhocSsh = /(^|[;&|]\s*|&&\s*)(\S*\/)?ssh\b[^\n]*?(replit\.dev|\.ssh\/replit)/m.test(c);
@@ -380,9 +746,13 @@ export function checkBash(cmd, dir = cwd) {
     [/\bgit\b[^|;&]*\breset\b[^|;&]*--hard\b/, "git reset --hard needs the owner's explicit OK (it discards work)"],
     [/\bgit\b[^|;&]*\bclean\b[^|;&]*\s-\w*f/, "git clean -f needs the owner's explicit OK (it deletes untracked work)"],
     [/\bgit\b[^|;&]*\b(checkout|restore)\b[^|;&]*\s(--\s+)?\.(\s|$)/, "git checkout/restore of '.' needs the owner's explicit OK (it discards all local changes). To clear generated churn from a leftover worktree whose commits are on GitHub, run `scripts/afx-guard/afx-land.sh --cleanup --discard-churn`: it saves a patch first and refuses real work"],
+    [/(^|[;&|(]\s*)(sudo\s+)?(pkill|killall)\b[^|;&]*\bafx-/, "pkill/killall by an afx-* name matches EVERY session's land, gate and ops processes on this machine (2026-11-03: it killed other sessions' lands, board #166/#170). Stop only your own process: `pgrep -f '<your worktree path>'`, then `kill <that pid>`; better, let your land finish or fix forward on the branch"],
+    [/\bafx-land\.sh\b[^|;&]*\s--no-ratchet\b/, "afx-land.sh --no-ratchet skips the ratchet that keeps main green (CORE 'Keep main green': never --no-ratchet). Drop the flag; on this Mac use AFX_LAND_ROW_REMOTE=1 bash <hub>/scripts/afx-guard/afx-land.sh. A command copied from a handoff is still checked (2026-11-13: a handoff carried this flag)"],
     [/\bgit\b[^|;&]*\bstash\s+(drop|clear)\b/, "git stash drop/clear needs the owner's explicit OK (other sessions share the stash stack)"],
     [/\bgit\s+(-C\s+("[^"]+"|\S+)\s+)?(gc|prune)\b/, "git gc/prune needs the owner's explicit OK"],
-    [/\bgit\s+(clone|init)\b/, "git clone/init needs the owner's explicit OK (one clone per repo, in _clones)"],
+    // 2026-11-17 (owner: "the guards are our own doing and are failing us by slowing down the process"): cloning a repo of the owner's own GitHub org is routine
+    // (afx-sync-clones does it, the registry lists the repos), so it needs no OK. Any other clone source, and every `git init`, still does.
+    [/\bgit\s+init\b|\bgit\s+clone\b(?!(\s+-\S+)*\s+["']?https:\/\/github\.com\/afx-group\/[\w.-]+)/, "git clone of a repo outside the afx-group org, and git init, need the owner's explicit OK (one clone per repo, in _clones)"],
     // Ported 2026-10-20 from the Lenovo's legacy per-machine guard hook (retired into this guard, which has
     // the AFX_OWNER_OK path that one lacked). Its `git worktree prune` block is not ported: hub cleanup prints and runs it.
     [/\bgit\b[^|;&]*\bpush\b[^|;&]*\s(\S*:(refs\/heads\/)?(main|master)|(main|master))(\s|$)/, "main changes only through a PR landed with afx-land.sh, never a direct push"],
@@ -404,9 +774,12 @@ export function checkBash(cmd, dir = cwd) {
     // The Stop hook backstops any push failure regardless (unpushed commits are flagged).
     [/\bgit\s+push\b[^;&\n]*(\|\|\s*(true(?![a-z])|:)|(2>\s*\/dev\/null|&>\s*\/dev\/null|>\s*\/dev\/null\s+2>&1)(?!\s*(&&|\|\|)))/, "don't silently swallow a git push failure (|| true, || :, or a bare 2>/dev/null / &>/dev/null / >/dev/null 2>&1 with no outcome check): the branch is lost. Surface it — `git push … || echo \"push=$?\"` or `… && echo PUSHED || echo FAILED` are both fine."],
   ];
+  { const rse = rulesetEditBlock(c); if (rse) return { block: rse }; }
   if (!remoteOnly || adhocSsh) {
-    for (const [re, why] of rules) if (re.test(c)) return { block: why };
-    const pm = projectPm(dir);
+    const brd = branchDeleteBlock(c, dir); if (brd) return { block: brd };
+    for (const [re, why] of rules) if (re.test(c)) { if (/rm -rf a clone\/worktree/.test(why) && rmBuildOnly(c)) continue; return { block: why }; }
+    { const rr = riskyRecursiveRm(c); if (rr) return { block: rr }; }
+    const pm = projectPm(commandDir(c, dir));
     for (const m of Object.keys(PM_INSTALL)) {
       if (m !== pm && PM_INSTALL[m].test(c)) return { block: `this project uses ${pm} only (${m} creates duplicate caches and lockfiles)${pm === "pnpm" ? "; AFX is pnpm-only" : ""}` };
     }
@@ -423,14 +796,14 @@ export function checkBash(cmd, dir = cwd) {
         const assign = c.match(new RegExp(`(?:^|[\\s;&])${v[1]}=("[^"]*"|'[^']*'|[^\\s;&|]+)`));
         path = assign ? assign[1].replace(/^["']|["']$/g, "") + v[2] : null;
       }
-      if (path !== null && !/\.claude\/worktrees\//.test(path)) return { block: "worktrees go under <repo>/.claude/worktrees/<name> only" };
+      if (path !== null && !/\.claude\/worktrees\//.test(path) && !/[\\/]_wt[\\/][^\\/]+$/.test(path)) return { block: "extra checkouts are made only by `scripts/afx-guard/afx-start.sh <topic>` (the single clone is the default place to work; one extra checkout under <clones root>/_wt/<repo>-<topic> only for destructive work or a clone another agent holds). Do not create one by hand" };
     }
   }
   // Heavy local work: preflight + freeze (R17). Remote gates are exempt.
   const heavy = /(^|[;&|]\s*|\s)(pnpm\s+(install|i|add|(run\s+)?(typecheck|build|test))\b|tsc\b(?!\s+--version)|xcodebuild\b|pod\s+install\b|(npx\s+)?expo\s+(export|prebuild|run:ios|run:android)\b|eas\s+build\b)/;
-  const pmName = projectPm(dir);
+  const pmName = projectPm(commandDir(c, dir));
   const heavyRe = pmName === "pnpm" ? heavy : new RegExp(heavy.source.replace("pnpm\\s+", `(?:pnpm|${pmName})\\s+`));
-  if (!remoteOnly && heavyRe.test(c)) {
+  if ((!remoteOnly || heavyAfterGate(c, heavyRe, dir)) && heavyRe.test(stripReadOnlySegments(c))) {
     // Per-machine policy (~/.claude/hooks/afx-guard/machine.conf, written by afx-new-mac-setup.sh):
     //   heavy_local=ship-only  (default on macOS: the 8 GB Mac is reserved for Xcode ships)
     //   heavy_local=preflight  (e.g. the 64 GB MacBook Pro: allowed when afx-preflight.sh passes)
@@ -440,8 +813,11 @@ export function checkBash(cmd, dir = cwd) {
     if (!heavyPolicy) { try { heavyPolicy = readFileSync(join(GUARD_DIR, "machine.conf"), "utf8").match(/^heavy_local=(\S+)/m)?.[1] || ""; } catch {} }
     if (!heavyPolicy) heavyPolicy = isMac ? "ship-only" : "preflight";
     // Slot-wrapped = the SAME command acquires a gate slot (afx_gate_acquire, or afx-gate-run.sh). Slots bound the
-    // concurrency (AFX_GATE_SLOTS, default 3), so a wrapped job may pass preflight at a higher load average.
-    const slotWrapped = /afx_gate_acquire|afx-gate-run\.sh/.test(c);
+    // concurrency (afx-capacity.sh slots: RAM/CPU derived, 10 on the 64 GB Mac), so a wrapped job may pass preflight at a higher load average.
+    // 2026-11-08 landing policy: afx-land.sh runs its own local gate and main-gates row inside the gate-slot lock (afx-gate-run.sh), so a command that
+    // launches it is slot-wrapped; and a typecheck/test typed inside a worktree whose agent HOLDS a gate slot right now is bounded by that slot too.
+    // Neither is told to wait on a remote queue when only the load average is high (disk and swap failures still block).
+    const slotWrapped = /afx_gate_acquire|afx-gate-run\.sh|afx-land\.sh/.test(c) || slotHeldHere(dir);
     //   heavy_local=none        retired from builds: always blocked (remote gates still allowed)
     //   heavy_local=ship-only   (default on a Mac with no machine.conf: the 8 GB Mac is for Xcode ships)
     //   heavy_local=preflight   allowed when afx-preflight.sh passes; slot-wrapped jobs get the raised load ceiling
@@ -484,7 +860,11 @@ export function parseProbes(text) {
     const t = line.trim(); if (!t || t.startsWith("#")) continue;
     const i = t.indexOf("|"); if (i < 1) continue;
     const name = t.slice(0, i).trim(), cmd = t.slice(i + 1).trim().replace(/\s+/g, " ");
-    if (/^[a-z0-9-]+$/.test(name) && cmd) out.set(name, cmd);
+    // {PATH} lines are filled only by afx-remote-ops.sh `probe <name> --path P` (validated there); a literal ad-hoc ssh of them is never allowlisted.
+    // Database probes (psql, e.g. pg-columns) are verb-only too: they run through `afx-remote-ops.sh <venture> probe <name>` under the
+    // per-host lock, the ledger and masked output, never as an ad-hoc ssh.
+    // Lines with a $ (dev-domain, http-get, the DB probes: the repl expands it) and any {TOKEN} line are verb-only too.
+    if (/^[a-z0-9-]+$/.test(name) && cmd && !/\{[A-Z]+\}/.test(cmd) && !cmd.includes("$") && !/\bpsql\b/.test(cmd)) out.set(name, cmd);
   }
   return out;
 }
@@ -546,11 +926,56 @@ export function ownerSaidIn(logText, words, now = Date.now()) {
 }
 function ownerSaid(words) { try { return ownerSaidIn(readFileSync(OWNER_LOG, "utf8"), words); } catch { return false; } }
 // Only the owner's typed prompts: cross-session messages, task notifications and system
-// reminders arrive wrapped in <tags> and must never count as owner approval.
-export function isOwnerPrompt(p) { return !!p && !/^\s*</.test(p); }
-function logOwnerPrompt(p) {
-  if (!isOwnerPrompt(p)) return;
-  try { appendFileSync(OWNER_LOG, `${new Date().toISOString()}\t${String(p).slice(0, 2000).replace(/\n/g, "\\n")}\n`, { mode: 0o600 }); } catch {}
+// reminders arrive wrapped in <tags> and must never count as owner approval. This is owner decision D5 (2026-11-19) at the hook: a message from
+// another Claude session is never the owner's approval by itself; a relayed decision counts only through the peer-envelope path
+// (afx-peer-limit.mjs validate-incoming: verbatim quote + session + time + owner-decisions ledger entry), and never for the D5 never-list.
+// Pasted text (2026-11-13): Claude Code wraps whatever the owner pastes in <pasted_content id=..>..</pasted_content id=..>.
+// A prompt that was ONLY a paste started with "<" and was dropped, so AFX_OWNER_OK could never quote the owner's own brief.
+// Rule, matching the harness: typed words outside the paste blocks are the owner's words; when nothing was typed, the paste
+// itself is the owner's request. A paste never stands in for typed words in a mixed prompt (it may quote other people).
+const PASTE_RE = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>/g;
+export function ownerPromptText(p) {
+  if (!p) return "";
+  const s = String(p);
+  if (!/^\s*<pasted_content\b/.test(s)) return /^\s*</.test(s) ? "" : s.replace(PASTE_RE, " ").trim();
+  const typed = s.replace(PASTE_RE, " ").trim();
+  if (typed) return /^\s*</.test(typed) ? "" : typed;
+  return [...s.matchAll(PASTE_RE)].map((m) => m[1].trim()).join("\n").trim();
+}
+export function isOwnerPrompt(p) { return !!ownerPromptText(p); }
+// Conversational owner approval (docs/OWNER_APPROVAL.md): next to each logged line the hook writes a sidecar entry
+// `<line number>\t<session id>\t<typed|paste>\t<sha256 of the line>` into owner-prompts.log.idx. A paste-only prompt (the owner's
+// request, but pasted text) is kind=paste and can never be quoted in an owner stamp. Revocation: typing exactly "revoke approvals"
+// appends a timestamp to owner-prompts.log.revoked; receivers reject any stamp whose owner words are not newer than it.
+export function promptKind(p) { return /^\s*<pasted_content\b/.test(String(p || "")) && !String(p).replace(PASTE_RE, " ").trim() ? "paste" : "typed"; }
+export function isRevokePrompt(p) { return /^\s*revoke approvals\s*[.!]?\s*$/i.test(ownerPromptText(p)) && promptKind(p) === "typed"; }
+function logOwnerPrompt(p, sid) {
+  const t = ownerPromptText(p);
+  if (!t) return 0;
+  try {
+    let n = 1; try { n = readFileSync(OWNER_LOG, "utf8").split("\n").length; } catch {}
+    const line = `${new Date().toISOString()}\t${t.slice(0, 4000).replace(/\n/g, "\\n")}`;
+    appendFileSync(OWNER_LOG, line + "\n", { mode: 0o600 });
+    appendFileSync(OWNER_LOG + ".idx", `${n}\t${String(sid || "-").replace(/\s/g, "")}\t${promptKind(p)}\t${createHash("sha256").update(line).digest("hex")}\n`, { mode: 0o600 });
+    if (isRevokePrompt(p)) appendFileSync(OWNER_LOG + ".revoked", `${new Date().toISOString()}\trevoke approvals\n`, { mode: 0o600 });
+    return n;
+  } catch { return 0; }
+}
+// Answering owner questions in chat (docs/OWNER_APPROVAL.md): a line `q-<N> yes|no|approve|approved|reject` or `answer q-<N> yes|no|"text"` in what the owner
+// TYPED is recorded in the owner-decisions ledger by this hook (shared writer afx-owner-record.mjs), exactly as a terminal answer would be. Only the
+// UserPromptSubmit event reaches here, so the model's text, tool results and peer messages can never trigger it. Optional module: if it is not installed
+// next to this file nothing is recorded (fail closed for approvals).
+async function recordChatAnswers(prompt, sid, logLine) {
+  try {
+    if (!/\bq-\d/i.test(String(prompt || ""))) return "";
+    const { answerFromPrompt } = await import("./afx-owner-record.mjs");
+    const r = answerFromPrompt({ prompt, kind: promptKind(prompt), session: sid, logLine });
+    const extra = [];
+    if (r.recorded.length) {   // share each recorded answer with the owner's other machines (signed with this machine's key); optional
+      try { const xm = await import("./afx-owner-xmachine.mjs"); for (const x of r.recorded) { const p = xm.publishAnswer(x); if (p && p.ok) extra.push(`${x.qid} shared as ${p.machine}:${p.seq}`); else if (p && p.error) extra.push(`${x.qid} not shared: ${p.error}`); } } catch { /* not installed */ }
+    }
+    return r.messages.length ? `AFX owner answer: ${r.messages.concat(extra).join("; ")}` : "";
+  } catch { return ""; }
 }
 
 // ── One destination per machine (owner's top concern) ───────────────────────
@@ -579,79 +1004,145 @@ export function findStrayDestinations(clones = CLONES) {
 // Recursive delete under ~/Projects (rm -r, Remove-Item -Recurse, rd/rmdir /s), ported from the legacy per-machine guardrd.js. Build
 // output (node_modules, dist, ...) stays deletable: the owner OK'd removing regenerable folders (2026-10-20).
 const SAFE_DELETE = new Set(["node_modules", "dist", "build", ".next", ".expo", ".turbo", ".cache", "coverage", "out", ".vite", ".parcel-cache", "__pycache__", ".pytest_cache", "tmp", "temp", ".tsbuildinfo"]);
+// 2026-11-19: the check looks at the WHOLE command, not only the text after the delete word. `$paths = @('C:\Users\x\Projects\a', ...); foreach ($p in $paths) { Remove-Item
+// -LiteralPath ('\\?\' + $p) -Recurse -Force }` named the path before the delete word and slipped through. Now: any delete word (rm -r, rmdir/rd /s, del/erase /s /f,
+// Remove-Item/ri -Recurse or -Force) with ANY protected Projects path anywhere in the command text is blocked, unless every protected path names a build folder
+// (node_modules, dist, ...) at or below it. The `\\?\` long-path prefix, string concatenation ('a' + 'b'), slash direction and case do not matter.
+const PROTECTED_PATH_RE = /(?:[a-z]:)?[\\/]+users[\\/]+[^\\/\s"']+[\\/]+projects\b[^\s"'),;|&]*|\/c\/users\/[^/\s"']+\/projects\b[^\s"'),;|&]*|(?:~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)[\\/]+projects\b[^\s"'),;|&]*|\bprojects[\\/]+(?:allforx|_clones|archive)\b[^\s"'),;|&]*/gi;
+function deleteFlagged(tool, seg) {
+  switch (tool) {
+    case "rm": return /\s-\w*r/i.test(seg) || /--recursive/i.test(seg);
+    case "remove-item": case "ri": return /\s-(?:r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)\b/i.test(seg);
+    case "del": case "erase": return /\s\/[sf]\b/i.test(seg) || /\s-(?:r\w*|fo\w*)\b/i.test(seg);
+    default: return /\s\/s\b/i.test(seg); // rmdir, rd
+  }
+}
+// 2026-12-02 (HUB-1202-GUARD-BUILD-DELETE): the generic `rm -rf ... _clones` rules contradicted the build-folder allowance above; rmBuildOnly() reconciles them.
+// find/xargs rm stay blocked on purpose (the target list is not literal).
+// FAIL CLOSED (reviewer REQUEST-CHANGES 2026-12-02): every statement must be exactly `cd <validated target>` (at most one) or a plain `rm` (no path prefix, no quotes, no
+// env/sudo/command prefix) with only -r/-R/-f flags. ANY other statement (another program, /bin/rm, \rm, "rm", bash -c, find, mv, trash ...) returns false and the
+// old rules apply unchanged. Each rm target must END in a SAFE_DELETE segment (trailing slash removed) with at least <clone>/<build> below the clones root, or be exactly
+// <clones root>/.caches/node-modules/<name> or <clones root>/.caches/pnpm-store. Paths: absolute, ~/ or $HOME/ only, [A-Za-z0-9._@+/-] only, no . or .. segments.
+// A relative target is accepted only after the single validated cd (under the clones root, not itself a build folder).
+const PATH_CHARS = /^[A-Za-z0-9._@+\/-]+$/;
+function cleanSegs(a) {
+  if (/^\$HOME(?=\/)/.test(a)) a = HOME + a.slice(5); else if (/^~(?=\/)/.test(a)) a = HOME + a.slice(1);
+  a = a.replace(/\\/g, "/");
+  if (!PATH_CHARS.test(a)) return null;
+  const segs = a.split("/").filter(Boolean);
+  if (!segs.length || segs.some((s) => s === "." || s === "..")) return null;
+  return { abs: a.startsWith("/"), segs };
+}
+function clonesRel(segs) {   // segments below the clones root, or null when outside it
+  const q = "/" + segs.join("/");
+  const root = CLONES.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (q === root) return [];
+  if (q.startsWith(root + "/")) return q.slice(root.length + 1).split("/");
+  const i = q.indexOf("/_clones");
+  if (i >= 0 && (q.length === i + 8 || q[i + 8] === "/")) return q.slice(i + 9).split("/").filter(Boolean);
+  return null;
+}
+const isBuildSeg = (s) => SAFE_DELETE.has(String(s).toLowerCase());
+function validCdTarget(t) {
+  const c = cleanSegs(t); if (!c || !c.abs) return null;
+  const rel = clonesRel(c.segs); if (!rel) return null;
+  if (rel.length && isBuildSeg(rel[rel.length - 1])) return null;
+  return rel;
+}
+function validRmTarget(arg, cdRel) {
+  arg = arg.replace(/^(["'])(.*)\1$/, "$2");   // one matching pair around the whole path
+  const c = cleanSegs(arg); if (!c) return false;
+  if (c.abs) {
+    const rel = clonesRel(c.segs); if (!rel) return false;
+    if (rel.length === 2 && rel[0] === ".caches" && rel[1] === "pnpm-store") return true;
+    if (rel.length === 3 && rel[0] === ".caches" && rel[1] === "node-modules" && /^[A-Za-z0-9._-]+$/.test(rel[2])) return true;
+    return rel.length >= 2 && isBuildSeg(rel[rel.length - 1]);
+  }
+  if (!cdRel) return false;
+  const all = cdRel.concat(c.segs);
+  return all.length >= 2 && isBuildSeg(all[all.length - 1]);
+}
+const STRIP_REDIR = /\d*>&\d+|\d*>>?\s*\/dev\/null|&>\s*\/dev\/null/g;
+export function rmBuildOnly(c) {
+  const n = String(c).replace(STRIP_REDIR, " ");
+  let sawRm = false, cdRel = null, cds = 0;
+  for (const raw of n.split(/[;&|\n]+/)) {
+    const st = raw.trim(); if (!st) continue;
+    const toks = st.split(/\s+/);
+    if (toks[0] === "cd") {
+      if (toks.length !== 2 || ++cds > 1) return false;
+      cdRel = validCdTarget(toks[1]); if (!cdRel) return false;
+      continue;
+    }
+    if (toks[0] !== "rm") return false;
+    sawRm = true;
+    const args = [];
+    for (const t of toks.slice(1)) { if (t === "--") continue; if (/^-[rRf]+$/.test(t)) continue; if (t[0] === "-") return false; args.push(t); }
+    if (!args.length || !args.every((a) => validRmTarget(a, cdRel))) return false;
+  }
+  return sawRm;
+}
+// Shapes the older rules never looked at (closed 2026-12-02): recursive rm with a .. segment, command substitution or ~user in a target, or a relative target after a cd
+// whose directory is not a validated clones-root path (cd / && rm -rf tmp, cd ~ && rm -rf build).
+export function riskyRecursiveRm(c) {
+  const n = String(c).replace(STRIP_REDIR, " ");
+  let cdOk = null;
+  for (const raw of n.split(/[;&|\n]+/)) {
+    const toks = raw.trim().split(/\s+/);
+    if (toks[0] === "cd") { cdOk = toks.length === 2 && !!validCdTarget(toks[1]); continue; }
+    if (toks[0] !== "rm" || !toks.slice(1).some((t) => /^-\w*[rR]/.test(t) || t === "--recursive")) continue;
+    for (const t of toks.slice(1)) {
+      if (t[0] === "-") continue;
+      const a = t.replace(/["']/g, "");
+      if (/`|\$\(/.test(a) || /(^|\/)\.\.(\/|$)/.test(a) || /^~[^/]/.test(a)) return "recursive rm with a .. segment, command substitution or ~user path is blocked: name the exact build folder by absolute path";
+      if (cdOk === false && !/^([\/~$]|[A-Za-z]:)/.test(a)) return "recursive rm of a relative path after a cd that is not a clones-root directory is blocked: cd into the clone, or use an absolute path to the build folder";
+    }
+  }
+  return null;
+}
+
 export function projectsRecursiveDelete(c) {
-  const m = c.match(/(?:^|[\s;&|(])(rm|rmdir|rd|Remove-Item|ri)\b([^|;&\n]*)/i);
-  if (!m) return null;
-  const tool = m[1].toLowerCase(), rest = m[2];
-  const recursive = tool === "rm" ? /\s-\w*r/i.test(rest) || /--recursive/.test(rest) : tool === "remove-item" || tool === "ri" ? /-Recurse\b/i.test(rest) : /\/s\b/i.test(rest);
-  if (!recursive) return null;
-  const under = /(?:[a-z]:)?[\\/]+users[\\/]+[^\\/\s"']+[\\/]+projects\b|\/c\/users\/[^/\s"']+\/projects\b|(?:~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)[\\/]+projects\b/i.test(rest);
-  if (!under) return null;
-  const targets = (rest.match(/"[^"]+"|'[^']+'|\S+/g) || []).map((t) => t.replace(/^["']|["']$/g, "")).filter((t) => !/^-/.test(t) && !/^\/[A-Za-z]$/.test(t) && !/^\$?(true|false)$/i.test(t));
-  if (targets.length && targets.every((t) => SAFE_DELETE.has(t.replace(/[\\/]+$/, "").split(/[\\/]/).pop().toLowerCase()))) return null;
-  return "nothing under ~/Projects is deleted by an agent: move it to Projects/Archive/Code-Consolidation-2026-09/<Project>/ with a MANIFEST.md line, or ask the owner (build folders such as node_modules and dist are allowed)";
+  const n = String(c).replace(/\\\\\?\\/g, "").replace(/\/\/\?\//g, "").replace(/(["'])\s*\+\s*(["'])/g, ""); // drop the \\?\ prefix, join 'a' + 'b'
+  let flagged = false;
+  for (const m of n.matchAll(/(?:^|[\s;&|(){}])(rm|rmdir|rd|del|erase|Remove-Item|ri)(?=\s)([^;&|\n}]*)/gi)) {
+    if (deleteFlagged(m[1].toLowerCase(), " " + m[2])) { flagged = true; break; }
+  }
+  if (!flagged) return null;
+  const paths = n.match(PROTECTED_PATH_RE);
+  if (!paths) return null;
+  const buildPath = (pth) => { const after = pth.replace(/^.*?projects/i, "").split(/[\\/]+/).filter(Boolean); const last = after[after.length - 1], parent = (after[after.length - 2] || "").toLowerCase(); return after.length >= 2 && !after.includes("..") && SAFE_DELETE.has((last || "").toLowerCase()) && !["allforx", "_clones", "_docs", "archive"].includes(parent); };
+  if (paths.every(buildPath) || rmBuildOnly(n)) return null;
+  return "nothing under ~/Projects is deleted by an agent: first prove it is on GitHub (every branch pushed, nothing unique) or rebuildable, then move it to the OS Trash / Recycle Bin and add a DELETED row to ~/.afx/set-aside/MANIFEST.tsv (never a Projects/Archive folder; unique work goes to a wip/ branch first); build folders such as node_modules and dist are allowed";
 }
 
 // ── SessionStart briefing (stdout becomes session context) ───────────────────
+// Token-efficiency rollout 2026-10-23: capped at BRIEFING_MAX chars. Only actionable alerts are listed; everything else (fleet roster, branch
+// debt, sweep counts, tips) is a pointer, because this text is re-read on every turn of the session. Full detail: `afx brief`.
+export const BRIEFING_MAX = 600;
 function briefing() {
-  const lines = [];
+  const alerts = [];
   const rd = (f) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
   const conf = rd(join(GUARD_DIR, "machine.conf"));
-  lines.push(`AFX briefing: machine=${conf.match(/^machine=(.+)$/m)?.[1] || "unknown"}; heavy_local=${conf.match(/^heavy_local=(\S+)/m)?.[1] || "default"}.`);
   const fz = rd(FREEZE_FILE);
-  lines.push(fz ? `FREEZE ON: ${fz.match(/^reason:\s*(.+)$/m)?.[1]} (allow: ${fz.match(/^allow:\s*(.+)$/m)?.[1]}). Heavy local work elsewhere is blocked.` : "No freeze declared.");
+  if (fz) alerts.push(`FREEZE ON: ${fz.match(/^reason:\s*(.+)$/m)?.[1]} (allow: ${fz.match(/^allow:\s*(.+)$/m)?.[1]}).`);
   const gi = rd(join(GUARD_DIR, "git-integrity")).trim();
-  if (/^BAD/.test(gi)) lines.push(`🔴 GIT INTEGRITY: a clone's object store is damaged (${gi.slice(4)}). Don't gc/prune/repack it; repair by moving the bad pack aside and restoring objects from GitHub (quickstart troubleshooting).`);
+  if (/^BAD/.test(gi)) alerts.push(`GIT INTEGRITY BAD (${gi.slice(4, 80)}): no gc/prune/repack.`);
   const st = rd(join(GUARD_DIR, "sweep-status")).trim();
-  if (/^BLIND/.test(st)) lines.push(`⚠️ SWEEP ${st}`);
-  else if (!st) lines.push("⚠️ Sweep status unknown (no run recorded on this machine): the 2h backstop may not be running.");
-  const fr = rd(join(READINESS, "FRAGMENTS_LATEST.md"));
-  if (fr) {
-    const when = fr.match(/^# Fragment sweep: .*?, (.+)$/m)?.[1] || "?";
-    const n = (re) => (fr.match(re) || []).length;
-    lines.push(`Last sweep ${when}: ${n(/^PRESERVE /gm)} worktrees with uncommitted work >8h, ${n(/^WARN /gm)} >4h, ${n(/ UNPUSHED /g)} unpushed branches, ${n(/FAILED/g)} failed preserves (_readiness/FRAGMENTS_LATEST.md).`);
-  }
-  const ov = rd(join(READINESS, "OVERRIDES.log")).split("\n").filter((l) => l && Date.now() - Date.parse(l.slice(0, 16).replace(" ", "T") + ":00Z") < 7 * 864e5).length;
-  if (ov) lines.push(`${ov} AFX_OWNER_OK override(s) in the last 7 days (_readiness/OVERRIDES.log).`);
-  const appr = rd(APPROVALS).split("\n").filter(Boolean);
-  const active = [...new Set(appr.map((l) => l.split(/\s+/)[0]).filter((m) => m && m !== "revoke"))].filter((m) => approvalState(appr.join("\n"), m));
-  lines.push(active.length ? `Owner-approved models beyond haiku/sonnet right now: ${active.join(", ")}.` : "Subagents: haiku by default, sonnet when needed; higher needs the owner's approve-model.");
-  lines.push("Tip: load the afx-ai-toolkit skill for substantial planning/review work and for the owner shortcuts (Proceed / Checking in / Recap / Summary Table).");
+  if (/^BLIND/.test(st)) alerts.push(`SWEEP ${st.slice(0, 60)}.`);
+  else if (!st) alerts.push("Sweep status unknown.");
   try {
-    const stray = findStrayDestinations();
-    if (stray.length) lines.push(`🚨 FRAGMENTATION: a second AFX tree exists outside the one destination (${CLONES}): ${stray.join(", ")}. Preserve it to GitHub, consolidate to the canonical root, then remove the copy. Do NOT work in it.`);
-    else lines.push(`One destination confirmed: ${CLONES} (no stray AFX trees found).`);
-  } catch {}
-  try {
-    // Fleet roster (registry/fleet.json on origin/main): which device this is and where heavy work goes.
-    const fl = JSON.parse(git(HUB, "show", "origin/main:scripts/afx-guard/registry/fleet.json") || "null");
-    if (fl?.devices) {
-      const key = confKey("registry");
-      const me = fl.devices.find((d) => d.key === key);
-      const others = fl.devices.filter((d) => d !== me).map((d) => `${d.name}${d.ramGb ? ` ${d.ramGb} GB` : ""}`).join(", ");
-      const who = me ? `This is ${me.name}${me.ramGb ? ` (${me.ramGb} GB)` : ""}: ${me.role} Heavy work: ${me.heavyWork || "n/a"}.`
-        : key ? `This machine's registry=${key} is not in fleet.json.` : "This machine has no registry= in machine.conf (afx-machine-conf.sh).";
-      lines.push(`${who} Also in the fleet: ${others}; Replit VMs via afx-remote-gate.sh / afx-remote-ops.sh (hub scripts/afx-guard/registry/fleet.json).`);
-    }
-  } catch {}
-  try {
-    const raw = git(HUB, "show", "origin/main:ops/readiness/_readiness/BRANCH_DEBT_BACKLOG.json");
-    const t = raw && JSON.parse(raw);
-    if (t?.totals) {
-      const debt = (t.totals["CLEAN-AHEAD"] || 0) + (t.totals.CONFLICT || 0) + (t.totals["NO-BASE"] || 0);
-      lines.push(`Branch debt (${t.generated}, ${t.machine}): ${debt} branches hold content that is not in main, plus ${t.totals.PRESERVED || 0} snapshot branches not yet reconciled (hub ops/readiness/_readiness/BRANCH_DEBT_BACKLOG.json). Do not add to it.`);
-    }
-  } catch {}
-  try {
-    // main stays green (owner rule 2026-10-13): show every repo whose CURRENT main failed its full gate (afx-main-health.sh)
     const mh = rd(join(READINESS, "MAIN_HEALTH.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
     const red = mh.filter(([, repo, sha, rc]) => rc !== "0" && (git(join(CLONES, repo), "rev-parse", "origin/main") || "").startsWith(sha));
-    if (red.length) lines.push(`🔴 MAIN IS RED in ${red.map(([when, repo, , , errs, first]) => `${repo} (${errs} type errors${first ? `, first failing ${first}` : ""}, tested ${when})`).join("; ")}. Only the fix may land there (afx-land.sh --fixes-main); see afx-main-health.sh --status.`);
-    else if (mh.length) lines.push(`Main health: no red main among ${mh.length} recorded repo(s) (afx-main-health.sh --status).`);
+    if (red.length) alerts.push(`MAIN RED in ${red.map(([, repo]) => repo).join(", ")}: only --fixes-main lands.`);
   } catch {}
-  lines.push("DONE MEANS MERGED: a task is finished only when its change is in main, its branch is deleted and its worktree is removed. Pushed, PR open and rescue branch are not end states. One product, one repo, one path.");
-  lines.push("Rules are enforced by hooks (hub docs/AFX_SESSION_QUICKSTART.md): edit only in <repo>/.claude/worktrees/<name>, push within 2h, pnpm only, no force-push/reset --hard/rm -rf on clones, real exit codes. A block is the rule working: ask the owner, don't route around it.");
-  return lines.join("\n");
+  try { const stray = findStrayDestinations(); if (stray.length) alerts.push(`FRAGMENTATION: stray AFX tree ${stray.slice(0, 2).join(", ")}; do not work in it.`); } catch {}
+  const appr = rd(APPROVALS).split("\n").filter(Boolean);
+  const active = [...new Set(appr.map((l) => l.split(/\s+/)[0]).filter((m) => m && m !== "revoke"))].filter((m) => approvalState(appr.join("\n"), m));
+  if (active.length) alerts.push(`Owner-approved models beyond haiku/sonnet: ${active.join(", ")}.`);
+  const head = `AFX ${conf.match(/^machine=(.+)$/m)?.[1] || "unknown"}: ${alerts.length ? alerts.join(" ") : "no alerts."}`;
+  const tail = "Haiku for mechanical work, sonnet for judgement. Done = merged, branch deleted, worktree removed. A hook block is the rule working: ask the owner. Detail: `afx brief`, hub docs/AFX_SESSION_QUICKSTART.md.";
+  const out = `${head}\n${tail}`;
+  return out.length <= BRIEFING_MAX ? out : `${head.slice(0, BRIEFING_MAX - tail.length - 5)}...\n${tail}`;
 }
 
 // ── Agent (R18) ─────────────────────────────────────────────────────────────
@@ -660,7 +1151,7 @@ export function checkAgent(t) {
     return approved("fork") ? {} : { block: "R18: a fork inherits the parent's model (above Sonnet). Use a haiku/sonnet agent, or get the owner's approval (model-approvals.txt)" };
   }
   const m = (t.model || "").toLowerCase();
-  if (!m) return { block: "R18: set `model` explicitly on every Agent call (haiku by default, sonnet when needed)" };
+  if (!m) return { block: "R18: this Agent call has no `model`. Set `model: \"haiku\"` (the default; use `sonnet` only when haiku is not enough) and call again." };
   if (m === "haiku" || m === "sonnet") return {};
   return approved(m) ? { use: m } : { block: `R18: model '${m}' needs the owner's explicit approval first. The owner types \`approve-model ${m} 3d <reason>\` (or \`standing\`) in the prompt, or runs \`! ~/.claude/hooks/afx-guard/afx-approve-model.sh ${m} 3d "<reason>"\`` };
 }
@@ -715,9 +1206,44 @@ export function parseApprovalPrompt(prompt, day = today()) {
 // UserPromptSubmit hook (owner prompts only, never a tool call) writes a 0600 token file that
 // afx-remote-ops.sh validates (venture, expiry, directory). Time-boxed tokens are consumed on use; `standing`
 // tokens persist until the owner types `revoke-prod <venture>`. Tool calls that touch the directory are blocked.
+// Plain words (owner 2026-11-11: "I should never have to type such a technical thing ... I am vibe coding and conversational"):
+// a short owner prompt that clearly approves a production migration for exactly ONE named venture mints the same 2h single-use token.
+// Needs all of: an approval phrase, "prod"/"production", a migration word, one venture; never a question, a negation, a pasted block,
+// or peer/tool text. `all` and `standing` stay typed-only (they are the broad forms).
+// Venture name patterns come from afx-prod-ventures.json (tenant data, private tier), looked up next to this file first (an installed copy),
+// then in the hub checkout (scripts/afx-guard/claude-hooks/). A public (core-only) copy has no file and no AFX tenant preset beside it: plain-words
+// approval is then off by design and only the typed forms work, silently. A PRIVATE copy (afx-config.afx.json present, or AFX_PRIVATE_TIER=1) that
+// lacks the file prints one warning line instead of failing silently. AFX_PUBLIC_TIER=1 forces the quiet public behaviour.
+export function loadProdVentures({ dir = dirname(fileURLToPath(import.meta.url)), hub = HUB, exists = existsSync, read = (f) => readFileSync(f, "utf8"), env = process.env } = {}) {
+  const cands = [join(dir, "afx-prod-ventures.json"), join(hub, "scripts", "afx-guard", "claude-hooks", "afx-prod-ventures.json")];
+  const isPrivate = env.AFX_PUBLIC_TIER !== "1" && (env.AFX_PRIVATE_TIER === "1" || exists(join(dir, "afx-config.afx.json")) || exists(join(hub, "scripts", "afx-guard", "afx-config.afx.json")));
+  for (const f of cands) {
+    if (!exists(f)) continue;
+    try {
+      const d = JSON.parse(read(f));
+      return { ventures: Object.fromEntries(Object.entries(d.ventures || {}).map(([k, v]) => [k, new RegExp(v, "i")])), source: f, warn: null };
+    } catch (e) { return { ventures: {}, source: f, warn: `afx-prod-ventures.json unreadable (${f}): plain-words prod approval disabled` }; }
+  }
+  return { ventures: {}, source: null, warn: isPrivate ? "afx-prod-ventures.json missing: plain-words prod approval disabled" : null };
+}
+let PROD_VENTURES = null, PROD_WARNED = false;
+export function parsePlainProdApproval(prompt, now = Date.now()) {
+  const t = String(prompt || "").trim();
+  if (!t || t.length > 400 || /<cross-session-message|<system-reminder|<pasted_content/i.test(t)) return null;
+  if (/\?/.test(t) || /\b(don'?t|do not|not yet|never|wait|hold off|hold on|stop|cancel|revoke|no)\b/i.test(t)) return null;
+  if (!/\b(approve[ds]?|go ahead|go for it|do it|ship it|run it|yes|yep|green light|you may|proceed)\b/i.test(t)) return null;
+  if (!/\bprod(uction)?\b/i.test(t) || !/\b(migrat\w*|schema|database|db|neon)\b/i.test(t)) return null;
+  PROD_VENTURES ??= loadProdVentures();
+  if (PROD_VENTURES.warn && !PROD_WARNED) { PROD_WARNED = true; process.stderr.write(PROD_VENTURES.warn + "\n"); }
+  const PLAIN_PROD_VENTURES = PROD_VENTURES.ventures;
+  const hits = Object.keys(PLAIN_PROD_VENTURES).filter((k) => PLAIN_PROD_VENTURES[k].test(t));
+  if (hits.length !== 1) return null;
+  const venture = hits[0];
+  return { venture, expires: String(Math.floor(now / 1000) + 2 * 3600), why: `plain words: ${t.slice(0, 160)}`, msg: `approved prod migrations for ${venture} (2h, single use, in plain words)` };
+}
 export function parseProdApprovalPrompt(prompt, now = Date.now()) {
   const m = String(prompt || "").match(/^\/?(approve-prod|revoke-prod)\s+([A-Za-z0-9._-]+)(?:\s+(\d{1,3}h|standing))?\s*([\s\S]*)$/i);
-  if (!m) return null;
+  if (!m) return parsePlainProdApproval(prompt, now);
   const [, verb, venture, span, reason] = m;
   const why = (reason || "").trim().split("\n")[0].slice(0, 200) || "(no reason given)";
   if (verb.toLowerCase() === "revoke-prod") return { revoke: venture, msg: `revoked prod approvals for ${venture}` };
@@ -726,9 +1252,59 @@ export function parseProdApprovalPrompt(prompt, now = Date.now()) {
   return { venture, expires, why, msg: `approved prod migrations for ${venture} (${expires === "standing" ? "standing" : hours + "h, single use"})` };
 }
 
+// ── Shared contract lanes (RM-010) ─────────────────────────────────────────
+// Files listed in registry/contract-paths.txt (e.g. contracts/health-housing-signals.v1.schema.json) are agreed between repos, so two
+// sessions must not edit one at once. First edit auto-claims it (afx-claim.sh path, 4 h); a second live session is refused with the holder named.
+// Fail open on anything unexpected (no manifest, no claim script, claim error): a claim is coordination, never a blocker of last resort.
+export function globToRe(g) {
+  let r = "";
+  for (let i = 0; i < g.length; i++) {
+    const ch = g[i];
+    if (ch === "*" && g[i + 1] === "*") { i++; if (g[i + 1] === "/") { i++; r += "(?:.*/)?"; } else r += ".*"; }
+    else if (ch === "*") r += "[^/]*";
+    else if (ch === "?") r += "[^/]";
+    else if (ch === "[") { const j = g.indexOf("]", i); if (j > i) { r += g.slice(i, j + 1); i = j; } else r += "\\["; }
+    else r += ch.replace(/[.+^${}()|\\]/g, "\\$&");
+  }
+  return new RegExp(`^${r}$`);
+}
+export function loadContractGlobs(file = process.env.AFX_CONTRACT_PATHS || join(HUB, "scripts", "afx-guard", "registry", "contract-paths.txt")) {
+  try { return readFileSync(file, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")); } catch { return []; }
+}
+export function isContractPath(rel, globs = loadContractGlobs()) { return globs.some((g) => globToRe(g).test(rel)); }
+// Path of `file` inside the repo `top` (both as git prints them: forward slashes), or "". On Windows the drive letter and folder case may differ
+// between realpath and git, and either side may carry backslashes, so compare slash-normalised and case-insensitively there.
+export function relUnder(file, top, platform = process.platform) {
+  const n = (x) => String(x || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const f = n(file), t = n(top); if (!f || !t) return "";
+  const win = platform === "win32"; const pre = t + "/";
+  return (win ? f.toLowerCase().startsWith(pre.toLowerCase()) : f.startsWith(pre)) ? f.slice(pre.length) : "";
+}
+export function contractClaimCheck(file, { sessionId = "", globs = loadContractGlobs(), claimScript = process.env.AFX_CLAIM_SCRIPT || join(HUB, "scripts", "afx-guard", "afx-claim.sh"), run = null, platform = process.platform } = {}) {
+  let f = String(file || "").replace(/\\/g, "/");
+  if (!f || !globs.length) return null;
+  try { f = join(realpathSync.native(dirname(f)), basename(f)).replace(/\\/g, "/"); } catch { /* new folder: keep the given path */ }   // /var vs /private/var on macOS; .native also expands Windows 8.3 short names like git does; join gives backslashes there
+  const dir = dirname(f);
+  const top = git(dir, "rev-parse", "--show-toplevel");
+  if (!top) return null;
+  const rel = relUnder(f, top, platform);
+  if (!rel || !isContractPath(rel, globs)) return null;
+  const common = git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const repo = basename(common ? dirname(common) : top);
+  if (!run && !existsSync(claimScript)) return null;
+  const doRun = run || ((args) => {
+    try { execFileSync("bash", [claimScript, ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000, env: { ...process.env, ...(sessionId ? { CLAUDE_CODE_SESSION_ID: sessionId } : {}) } }); return { status: 0, out: "" }; }
+    catch (e) { return { status: typeof e.status === "number" ? e.status : -1, out: String(e.stderr || "") }; }
+  });
+  const r = doRun(["path", repo, rel, "--ttl-h", "4"]);
+  if (r.status !== 1) return null;
+  const holder = (String(r.out).match(/claimed by [^\n]*/) || ["claimed by another live session"])[0];
+  return `${rel} is a shared cross-repo contract (${repo}) and is ${holder}. Do not edit it in parallel: ask the holder on the board (bash scripts/afx-guard/afx-board.sh post all "contract ${rel}" "need to edit ${rel}, please release or hand over"), or wait for their release (afx-claim.sh release ${repo} path:${rel}). Claims expire after 4 h. Once free, your next edit claims it automatically; to claim now: bash scripts/afx-guard/afx-claim.sh path ${repo} ${rel}`;
+}
+
 // ── Write/Edit content ──────────────────────────────────────────────────────
 export function checkContent(path, text) {
-  if (/owner-prompts\.log$/.test(path || "")) return { block: "the owner prompt log is written only by the owner's own prompts" };
+  if (/owner-prompts\.log(\.[\w-]+)?$/.test(path || "")) return { block: "the owner prompt log is written only by the owner's own prompts" };
   if (/(replit-ops-ledger\.jsonl|\/prod-approvals\/)/.test(path || "")) return { block: "the Replit ops ledger and prod approvals are written only by afx-remote-ops.sh and the owner's own prompts" };
   if (/model-approvals\.txt$/.test(path || "")) return { block: "R18: model approvals are the owner's to grant (approve-model in the prompt), never written by a tool call" };
   if (/spend-approvals\.txt$/.test(path || "")) return { block: "R19: spend approvals are the owner's to grant (approve-spend in the prompt), never written by a tool call" };
@@ -791,8 +1367,58 @@ export function stopKind(isWorktree, isMainCheckout, ahead, dirty) {
   if (isMainCheckout) return ahead ? "main" : "ok";
   return "ok";
 }
+// A landing in progress (afx-land.sh writes ~/.afx/land-status/<repo>-<branch>.json, state running, with its pid) is not "pushed but NOT landed":
+// the lander is on it. A record whose pid is dead (a crashed landing) does not count. Owner-approved 2026-11-12. Key = <repo>-<branch> with
+// every character outside A-Za-z0-9._- turned into "_" (the same rule as afx-land.sh); repo = the clone folder name or the origin repo name.
+export function landInProgress(top, branch, originUrl = "", statusDir = process.env.AFX_LAND_STATUS_DIR || join(afxHome("land-status", "", { home: HOME }))) {
+  const slashTop = String(top).replace(/\\/g, "/");   // Windows: a native C:\...\repo\.claude\worktrees\x path (the hook's own paths are already posix)
+  const repos = new Set([slashTop.replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/+$/, "").split("/").pop(), String(originUrl).replace(/\/+$/, "").split(/[/:]/).pop().replace(/\.git$/, "")].filter(Boolean));
+  for (const repo of repos) {
+    try {
+      const rec = JSON.parse(readFileSync(join(statusDir, `${repo}-${branch}`.replace(/[^A-Za-z0-9._-]/g, "_") + ".json"), "utf8"));
+      if (rec.state !== "running") continue;
+      if (Number.isInteger(rec.pid)) { try { process.kill(rec.pid, 0); } catch (e) { if (e.code !== "EPERM") continue; } }
+      return rec;
+    } catch {}
+  }
+  return null;
+}
+// R84 G8 (owner 2026-11-29): pushed work enters the PR queue. When the clone sits on a PUSHED wip/ branch with commits beyond origin/main whose first
+// unique commit is older than 2 h and no open PR has that head, open ONE draft PR, at most once per branch (stamp under the afx home state folder,
+// resolved inline: this hook is installed alone, so no sibling import). Silent and fail-open: offline, no gh, any gh error, or a wrong branch means
+// do nothing; it never blocks the stop. Never on main/master/staging. Test seam: AFX_DRAFT_PR_MIN_AGE_S (default 7200).
+export function draftPrStampPath(top, branch, home = process.env.AFX_HOME_ROOT || join(HOME, ".afx")) {
+  const key = `${basename(String(top).replace(/\\/g, "/"))}-${branch}`.replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(home, "state", "draft-pr", `${key}.stamp`);
+}
+export function maybeDraftPr(top, branch, ghBin = "gh") {
+  try {
+    if (!/^wip\//.test(branch || "") || /^(main|master|staging)$/.test(branch)) return "skip-branch";
+    const stamp = draftPrStampPath(top, branch);
+    if (existsSync(stamp)) return "skip-stamped";
+    if (!(git(top, "ls-remote", "origin", `refs/heads/${branch}`) || "").trim()) return "skip-not-pushed";
+    if (!Number(git(top, "rev-list", "--count", "origin/main..HEAD") || 0)) return "skip-no-commits";
+    const first = Number((git(top, "log", "origin/main..HEAD", "--reverse", "--format=%ct") || "").split("\n")[0]);
+    const minAge = Number(process.env.AFX_DRAFT_PR_MIN_AGE_S || 7200);
+    if (!first || Date.now() / 1000 - first < minAge) return "skip-young";
+    const run = (args) => execFileSync(ghBin, args, { cwd: top, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 8000 });
+    const open = JSON.parse(run(["pr", "list", "--head", branch, "--state", "open", "--json", "number"]) || "[]");
+    const mark = () => { mkdirSync(dirname(stamp), { recursive: true }); writeFileSync(stamp, new Date().toISOString() + "\n"); };
+    if (open.length) { mark(); return "skip-has-pr"; }
+    run(["pr", "create", "--draft", "--head", branch, "--title", `wip: ${branch}`, "--body", "auto-opened, R84 G8: pushed work enters the PR queue. Land it with afx-finish.sh or retire the branch (R71)."]);
+    mark(); return "created";
+  } catch { return "skip-error"; }
+}
 function checkStop() {
   if (input.stop_hook_active) return {};
+  const gitStop = checkStopGit();
+  if (gitStop.block) return gitStop;
+  // Report-structure checks (afx-stop-checks.mjs): modular, warn-first, fail-open.
+  const root = normPath(git(cwd, "rev-parse", "--show-toplevel")) || "";
+  const stale = sprintStaleNote(root); if (stale) process.stdout.write(JSON.stringify({ systemMessage: `AFX R88: stale sprint rows for this repo (close or restamp them: afx-sprint.sh status)\n${stale}` }) + "\n");
+  return stopReportChecks(input, root);
+}
+function checkStopGit() {
   const top = normPath(git(cwd, "rev-parse", "--show-toplevel"));
   if (!top) return {};
   const isWorktree = top.includes("/.claude/worktrees/");
@@ -806,15 +1432,16 @@ function checkStop() {
     const remoteSha = cur && cur !== "HEAD" ? (git(top, "ls-remote", "origin", `refs/heads/${cur}`) || "").split(/\s+/)[0] : "";
     if (remoteSha && remoteSha === git(top, "rev-parse", "HEAD")) ahead = 0;
   }
+  if (!ahead) { const cb = git(top, "rev-parse", "--abbrev-ref", "HEAD"); if (cb && cb !== "HEAD") maybeDraftPr(top, cb); }   // R84 G8: silent, fail-open
   // Only scan the working tree for a worktree; the main checkout legitimately holds untracked
   // worktree dirs, so dirty there is noise — it is flagged on unpushed commits alone.
   const dirty = isWorktree ? (git(top, "status", "--porcelain") || "").split("\n").filter(Boolean).length : 0;
   const kind = stopKind(isWorktree, isMainCheckout, ahead, dirty);
   if (kind === "main") {
     const branch = git(top, "rev-parse", "--abbrev-ref", "HEAD") || "?";
-    return { block: `the MAIN checkout ${top} has ${ahead} unpushed commit(s) on ${branch}. The main checkout is read/fetch-only — work belongs in <repo>/.claude/worktrees/<name>. Push these commits (or move them to a branch) before ending: an unpushed commit on the main checkout gets lost` };
+    return { block: `main checkout has ${ahead} unpushed commit(s) on ${branch}: push them to a branch (push it, then land it with afx-finish.sh; the clone is the place to work in the single-clone model), then end.` };
   }
-  if (kind === "worktree") return { block: `worktree ${top} has ${dirty} uncommitted file(s) and ${ahead} unpushed commit(s). Commit and push your branch (or say explicitly why not) before ending: unpushed work is unfinished work` };
+  if (kind === "worktree") return { block: `worktree has ${dirty} uncommitted file(s), ${ahead} unpushed commit(s): commit and push the branch (or say why not), then end.` };
   if (isWorktree) {
     // Fresh view of main; if the network or the merge test fails, stay silent rather than guess.
     git(top, "fetch", "-q", "origin", "main");
@@ -828,12 +1455,14 @@ function checkStop() {
       let done = doneKind(aheadOfMain, merged === mainTree, onRemote);
       if (done === "unmerged") { const tip = git(top, "rev-parse", "HEAD"); if (tip && prMergedForTip(top, branch, tip)) done = doneKind(aheadOfMain, merged === mainTree, onRemote, true); }
       if (done === "unmerged") {
+        const lip = landInProgress(top, branch, git(top, "remote", "get-url", "origin") || "");
+        if (lip) return {};   // a landing is running for this branch (land-status record, live pid): not "pushed but NOT landed"
         const files = (git(top, "diff", "--name-only", `${mainSha}...HEAD`) || "").split("\n").filter(Boolean).map(normPath);
         const own = join(top, "scripts/afx-guard/afx-land.sh");
         const script = existsSync(own) ? own : join(HUB, "scripts/afx-guard/afx-land.sh");
-        return { block: `branch ${branch} in ${top} is pushed but NOT landed: its tip is not in origin/main (${aheadOfMain} commit(s) whose content is not there) and no merged pull request has this tip. Done means merged (Operating Standard section 2). Land it now: \`${landCommand(top, script, isDocsOnly(files))}\` (owner decision 2026-10-08: agents merge their own work through that tool; protected paths and mass deletions need the owner-ok label), or say in your final message exactly who owns the merge and by when. A pushed branch is not a finished task.` };
+        return { block: `branch ${branch} is pushed but NOT landed (${aheadOfMain} commit(s) not in origin/main, no merged PR). Land it: \`${landCommand(top, script, isDocsOnly(files))}\` or name who merges and by when.` };
       }
-      if (done === "leftover") return { block: `branch ${branch} in ${top} is already landed (its content is in origin/main or its pull request is merged) but the branch and worktree are still here. Finish the task: \`cd "${top}" && bash scripts/afx-guard/afx-land.sh --cleanup\` (it confirms the tip is on GitHub first and prints the one-line manual command if the folder cannot be removed). On Windows a "Permission denied" while removing the folder means an editor, terminal or antivirus holds it: close that and retry, or leave it, because it is not lost work and afx-worktree-clean.sh removes it later. If land --cleanup refuses (a squash-merged branch deleted on GitHub), the fallback after you confirm nothing is uncommitted is \`git worktree remove "${top}"\`. Never rm -rf; never --force.` };
+      if (done === "leftover") return { block: `branch ${branch} is already landed: remove it with \`cd \"${top}\" && bash scripts/afx-guard/afx-land.sh --cleanup\` (on Windows \"Permission denied\" = a program holds the folder: close it, retry; never rm -rf).` };
     }
   }
   return {};
@@ -912,7 +1541,10 @@ if (IS_MAIN) {
   } else if (event === "SessionStart") {
     process.stdout.write(briefing() + "\n");
   } else if (event === "UserPromptSubmit") {
-    logOwnerPrompt(input.prompt);
+    const logLine = logOwnerPrompt(input.prompt, input.session_id);
+    const chatAns = await recordChatAnswers(input.prompt, input.session_id, logLine);
+    if (logLine && isRevokePrompt(input.prompt)) { try { const xm = await import("./afx-owner-xmachine.mjs"); xm.publishRevoke({ session: input.session_id, line: logLine }); } catch { /* optional */ } }
+    if (chatAns) process.stdout.write(JSON.stringify({ systemMessage: chatAns, hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: chatAns } }) + "\n");
     const pa = parseProdApprovalPrompt(input.prompt);
     if (pa) {
       const dir = join(GUARD_DIR, "prod-approvals");
@@ -940,7 +1572,8 @@ if (IS_MAIN) {
     const text = ti.content ?? ti.new_string ?? (Array.isArray(ti.edits) ? ti.edits.map((e) => e.new_string).join("\n") : "");
     const ge = guardEdit(ti.file_path, ti);
     const sc = scratchCopy(ti.file_path);
-    r = ge ? { block: ge } : sc ? { block: sc } : checkContent(ti.file_path, text);
+    const cc = ge || sc ? null : contractClaimCheck(ti.file_path, { sessionId: input.session_id || "" });
+    r = ge ? { block: ge } : sc ? { block: sc } : cc ? { block: cc } : checkContent(ti.file_path, text);
   } else if (event === "PostToolUse" && /^(Write|Edit|MultiEdit)$/.test(tool)) {
     if (/(CHANGELOG|RELEASE_CLAIMS_LEDGER|release[-_]notes|WHAT_TO_TEST|testflight[-_]notes)/i.test(ti.file_path || "")) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "AFX release-claims rule: load the afx-release-claims skill. Every changelog / What-to-Test line needs a matching RELEASE_CLAIMS_LEDGER row with E2E evidence from this session; no 'New' without a live server." } }));
@@ -952,6 +1585,7 @@ if (IS_MAIN) {
   } else if (event === "Stop") {
     r = checkStop();
   }
+  if (!r.block && sprintWarn) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: sprintWarn } }) + "\n");
   if (r.block) block(r.block);
   process.exit(0);
 }

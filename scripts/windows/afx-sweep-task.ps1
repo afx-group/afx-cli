@@ -12,7 +12,7 @@
                guard self-update then refreshes ~/.claude/hooks/afx-guard.
   -RunNow      start the registered task now.     -Status   show it.     -Unregister   remove it.
   Hub folder: machine.conf hub=, else the "hub" project in afx-projects.json next to the launcher.
-  Log: %USERPROFILE%\.afx\logs\afx-sweep-task.log
+  Log: afx-sweep-task.log in the logs folder of the AFX home (registry key "logs").
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File afx-sweep-task.ps1            # register
@@ -34,7 +34,8 @@ function Find-Hub {
     $line = Get-Content $conf | Where-Object { $_ -like 'hub=*' } | Select-Object -First 1
     if ($line) { $p = $line.Substring(4).Trim(); if (Test-Path (Join-Path $p '.git')) { return $p } }
   }
-  $reg = Join-Path $env:USERPROFILE 'Projects\afx-projects.json'
+  $reg = Join-Path $env:USERPROFILE 'Projects\AllForX\afx-projects.json'   # the registry lives in the AllForX root (2026-11-14)
+  if (-not (Test-Path $reg)) { $reg = Join-Path $env:USERPROFILE 'Projects\afx-projects.json' }
   if (-not (Test-Path $reg)) { $reg = Join-Path $env:USERPROFILE 'Projects\allforx-projects.json' }  # pre-0.1.3 name
   if (Test-Path $reg) {
     $hub = (Get-Content $reg -Raw | ConvertFrom-Json).projects | Where-Object { $_.key -eq 'hub' } | Select-Object -First 1
@@ -62,7 +63,8 @@ if ($Run) {
     # folder) on 2026-10-20. Use the registry root (the projects root) so they go to Projects\_readiness.
     $conf = Join-Path $env:USERPROFILE '.claude\hooks\afx-guard\machine.conf'
     $hasRoot = (Test-Path $conf) -and (Get-Content $conf | Where-Object { $_ -like 'root=*' })
-    $reg = Join-Path $env:USERPROFILE 'Projects\afx-projects.json'
+    $reg = Join-Path $env:USERPROFILE 'Projects\AllForX\afx-projects.json'   # the registry lives in the AllForX root (2026-11-14)
+    if (-not (Test-Path $reg)) { $reg = Join-Path $env:USERPROFILE 'Projects\afx-projects.json' }
   if (-not (Test-Path $reg)) { $reg = Join-Path $env:USERPROFILE 'Projects\allforx-projects.json' }  # pre-0.1.3 name
     if (-not $hasRoot -and -not $env:AFX_CLONES_ROOT -and (Test-Path $reg)) {
       $root = (Get-Content $reg -Raw | ConvertFrom-Json).root

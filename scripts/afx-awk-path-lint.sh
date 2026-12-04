@@ -22,32 +22,55 @@
 # a filesystem path (worktree list/add/remove, find, ls, realpath, pwd,
 # dirname/basename), which is exactly the class of value that can contain
 # spaces on this portfolio (repo names like "How To Raise", "Park Your Pup").
+#
+#   scripts/afx-guard/afx-awk-path-lint.sh [dir-or-file ...]   (default: scripts/afx-guard)
+#
+#   Files are scanned in one grep pass (not one process per file); the
+#   pre-commit hook passes only the staged files.
 set -u
 DIR="${AFX_GUARD_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)}"
-. "$DIR/afx-platform.sh"
+. "$DIR/afx-platform.sh" || { echo "$(basename "$0"): cannot source afx-platform.sh" >&2; exit 2; }
+
+# Machinery check: a missing tool must fail loudly (exit 2), never look like a clean pass.
+for _c in find sort xargs awk grep; do
+  command -v "$_c" >/dev/null 2>&1 || { echo "afx-awk-path-lint: required command '$_c' not found (lint cannot run)" >&2; exit 2; }
+done
+
+# AFX_LINT_STAGED=1 (pre-commit hook): scan only files staged in the git work tree containing the root, never a tree walk.
+# Prints staged .sh/.bash files under a directory root (as root-relative paths joined to root); returns 1 if not staged-mode/not git.
+staged_files_for_root() {
+  local root="$1" f
+  [ "${AFX_LINT_STAGED:-0}" = "1" ] || return 1
+  [ -d "$root" ] || return 1
+  git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1 || return 1
+  git -C "$root" diff --cached --relative --name-only --diff-filter=ACMR -- . 2>/dev/null \
+    | grep -E '\.(sh|bash)$' | grep -vE '(^|/)(node_modules|dist|Pods|build)/|(^|/)\.claude/worktrees/' \
+    | while IFS= read -r f; do printf '%s\n' "${root%/}/$f"; done
+  return 0
+}
 
 ROOTS=("$@")
 [ ${#ROOTS[@]} -eq 0 ] && ROOTS=("$DIR")
 
-# A path-bearing source piped (directly, or via other pipeline stages) into
-# an awk print — matched anywhere on the same logical line as the awk call
-# (this is a grep-based lint, not a real pipeline-dataflow analyzer, so it
-# only catches the same-line case; that is exactly the shape every real
-# incident in this portfolio has taken).
 PATH_SOURCE_RE='(worktree (list|add|remove)|find[[:space:]]|[[:space:]]ls[[:space:]]|realpath|dirname|basename|[[:space:]]pwd([[:space:]]|$))'
-AWK_PRINT_RE="awk[^|]*print[[:space:]]+\\\$[0-9]"
+AWK_PRINT_RE='awk[^|]*print[[:space:]]+\$[0-9]'
+
+FILES=()
+while IFS= read -r _f; do FILES+=("$_f"); done < <(for root in "${ROOTS[@]}"; do
+  if [ "${AFX_LINT_STAGED:-0}" = "1" ] && [ -d "$root" ] && git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1; then
+    staged_files_for_root "$root"; continue
+  fi
+  find "$root" \( -name node_modules -o -name .git -o -path "$root/*/.claude/worktrees/*" \) -prune -o -type f \( -name "*.sh" -o -name "*.bash" \) -print 2>/dev/null
+done | sort -u)
 
 HITS=0
-for root in "${ROOTS[@]}"; do
-  while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    while IFS=: read -r lineno line; do
-      [ -z "${lineno:-}" ] && continue
-      echo "AWK_ON_PATH $f:$lineno:$line"
-      HITS=$((HITS + 1))
-    done < <(grep -nE "$PATH_SOURCE_RE" "$f" 2>/dev/null | grep -E "$AWK_PRINT_RE")
-  done < <(find "$root" \( -name node_modules -o -name .git -o -path "$root/*/.claude/worktrees/*" \) -prune -o -type f \( -name "*.sh" -o -name "*.bash" \) -print 2>/dev/null)
-done
+if [ ${#FILES[@]} -gt 0 ]; then
+  while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    echo "AWK_ON_PATH $hit"
+    HITS=$((HITS + 1))
+  done < <(printf '%s\0' "${FILES[@]+"${FILES[@]}"}" | xargs -0 grep -nHE "$PATH_SOURCE_RE" 2>/dev/null | grep -E "$AWK_PRINT_RE")
+fi
 
 echo "afx-awk-path-lint: $HITS awk-print-on-path-output pattern(s) found (see A-XPLAT-13)."
 [ "$HITS" -gt 0 ] && exit 1

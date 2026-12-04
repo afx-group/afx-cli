@@ -115,6 +115,12 @@ if ($orphan) {
   }
   $trees = @()
   foreach ($rev in (@('origin/main') + $tips)) { $trees += ,(Read-GitTree $rev) }
+  # Content match, path-independent (owner decision 2026-11-18, ysio): a file whose bytes are the same as ANY blob in origin/main (or a merged
+  # tip) is already safe in git, whatever its path. A path-keyed match alone refused a screenshot whose name differs only by Unicode (macOS
+  # writes U+202F before PM; Windows replaced it with a plain space) and any renamed or moved copy. A file whose content is NOT in a tree is
+  # still refused below.
+  $blobs = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($tr in $trees) { foreach ($v in $tr.Values) { [void]$blobs.Add([string]$v) } }
 
   # Two git processes hash every file at once (raw bytes, and git-normalized: plain `hash-object` applies .gitattributes/autocrlf
   # filters and disagreed with the blob for byte-identical files on 2026-10-20). A match on either counts.
@@ -157,6 +163,7 @@ if ($orphan) {
       $b = $tr[$rel]
       if ($b -and ($b -eq $rawH[$i] -or $b -eq $fltH[$i])) { $ok = $true; break }
     }
+    if (-not $ok -and ($blobs.Contains([string]$rawH[$i]) -or $blobs.Contains([string]$fltH[$i]))) { $ok = $true }
     if ($ok) { continue }
     if ($rel -eq '.git') { continue }   # the worktree's own pointer file: not content
     if ($rel -match '/src-tauri/gen/') { continue }

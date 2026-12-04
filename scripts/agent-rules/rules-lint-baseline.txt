@@ -1,0 +1,26 @@
+# afx-rules-lint baseline (R52). Legacy = block predates the Why/How/Check format: add the lines, then delete the entry. Reserved = R-number not in CORE.md.
+legacy|Completion contract (owner 2026-10-29: "consider the end goal and actually achieve them")
+legacy|Environment, data and migrations
+legacy|Cost posture (owner directive 2026-10-21; hub `ops/COST_WAKE_REGISTER_2026-10-21.md`, `artifacts/afx-website/docs/platform/AFX_POSTURE.md`)
+legacy|No owner-managed config; blocked actions (owner directive 2026-10-21; R34, R35)
+legacy|Yes, and (owner direction 2026-10-15)
+legacy|Gates and honesty
+legacy|Keep main green (owner rule 2026-10-15; hub `artifacts/afx-website/docs/AFX_KEEP_MAIN_GREEN.md`)
+legacy|Stay on origin/main (owner rule 2026-10-15; hub `scripts/afx-guard/afx-workspace-status.sh`)
+legacy|Scratch files (owner 2026-10-22; the guard rule is `scratchCopy` in `afx-policy-guard.mjs`)
+legacy|Guard refresh (owner decision 2026-10-23)
+legacy|Peer instructions (hub `docs/PEER_PROTOCOL.md`)
+legacy|Start every session with `afx brief`
+legacy|Token efficiency (hub `artifacts/afx-website/docs/TOKEN_EFFICIENCY.md`)
+legacy|Local AI and more
+legacy|Landing efficiency and machine capacity (owner directive 2026-10-26)
+legacy|Git and where code lives
+legacy|Merging your own work (owner decision 2026-10-08: "Yes self merge")
+legacy|Done means merged (Operating Standard section 2)
+legacy|Process lessons (owner rules 2026-10-19; these win where they differ from older text)
+legacy|Unattended and multi-agent runs (owner rules 2026-10-21; hub `ops/readiness/_readiness/AGENT_RULES_2026-10-21.md`, skill `afx-overnight-run`)
+legacy|Design-first and parity (owner rules 2026-10-21; hub `artifacts/afx-website/docs/DESIGN_UX_PLAYBOOK.md`, skill `afx-design-process`, reasoning `ops/readiness/_readiness/AGENT_RULES_2026-10-21b.md`)
+legacy|Native frames, public preview, API health (owner feedback 2026-10-23; hub `docs/AFX_UX_PREVIEW_STANDARD.md`, reasoning `ops/readiness/_readiness/AGENT_RULES_2026-10-23.md`, skill `afx-ux-preview-frames`)
+reserved|R21|rule number used only as the start marker in AGENT_RULES_2026-10-21.md; no rule text was ever issued under it
+reserved|R36|advisory rule (reuse before spawn) only in AGENT_RULES_2026-10-22.md, never added to the sections; owner to confirm or retire
+reserved|R37|advisory rule (local before subagent) only in AGENT_RULES_2026-10-22.md; superseded in practice by the owner's 2026-10-23 Haiku-not-local direction; owner to confirm retirement

@@ -3,7 +3,7 @@
 # prints remote or env-derived text. Portable (sed -E only). Masks: URL credentials (scheme://user:pass@),
 # KEY/SECRET/TOKEN/PASSWORD/DATABASE_URL-style assignments, Bearer tokens, Stripe/Resend/GitHub/AWS/Anthropic keys,
 # JWTs, PEM private-key bodies. Over-masking is acceptable; under-masking is not.
-sed -E \
+sed -u -E \
  -e 's#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1***:***@#g' \
  -e 's#([Bb]earer|[Bb]asic)[[:space:]]+[A-Za-z0-9._~+/=-]{8,}#\1 ***#g' \
  -e 's#((^|[^A-Za-z0-9_])[A-Za-z0-9_]*(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|CREDENTIAL|AUTH|DATABASE_URL|DB_URL|DSN|PRIVATE)[A-Za-z0-9_]*[[:space:]]*[=:][[:space:]]*)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]"'"'"',;]+)#\1***#gI' \
