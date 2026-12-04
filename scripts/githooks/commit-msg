@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# afx-guard portable git hooks: commit-msg (R88, 2026-11-29). A commit on a wip/* branch carries a `Sprint: <ROW-ID>` trailer, so the sprint row is findable from the
+# commit and afx-land can stamp it Done with the PR and the sha. Warn first (a short grace period), then block.
+#   Mode: AFX_SPRINT_TRAILER=warn|block|off, else the flag file ~/.afx/sprint-trailer-mode (one word), else warn until AFX_SPRINT_GRACE_UNTIL (default 2026-12-06), block after.
+#   Exempt: merge commits, revert/fixup/squash, the agent-rules sync, lockfile regeneration, afx-land's own merge-main, the sprint stamp itself, and a commit whose staged files
+#   are only lockfiles or the generated agent-rules files. Skip once: AFX_HOOKS_SKIP=1. Same rule: claude-hooks/afx-policy-guard.mjs (sprintTrailerCheck), afx-commit.sh adds the trailer.
+set -u
+[ "${AFX_HOOKS_SKIP:-0}" = "1" ] && exit 0
+MSGF="${1:-}"; [ -f "$MSGF" ] || exit 0
+BR="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
+case "$BR" in wip/*) ;; *) exit 0;; esac
+grep -Eiq '^[[:space:]]*Sprint:[[:space:]]*[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)+' "$MSGF" && exit 0
+GD="$(git rev-parse --git-dir 2>/dev/null || true)"; [ -n "$GD" ] && [ -f "$GD/MERGE_HEAD" ] && exit 0
+SUBJ="$(sed -n '1p' "$MSGF")"
+printf '%s' "$SUBJ" | grep -Eiq '^(Merge\b|Revert\b|fixup!|squash!|sprint: stamp|afx-land: merge|chore\(lockfile\)|chore: (regenerate|update|refresh) (the )?lockfile|.*\bagent[- ]rules\b)' && exit 0
+FILES="$(git diff --cached --name-only 2>/dev/null)"
+if [ -n "$FILES" ] && ! printf '%s\n' "$FILES" | grep -Evq '(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock)$|^(AGENTS|CLAUDE|replit|CONVENTIONS)\.md$|^\.cursor/|^\.github/copilot-instructions\.md$'; then exit 0; fi
+MODE="${AFX_SPRINT_TRAILER:-}"
+[ -n "$MODE" ] || MODE="$(tr -d ' \r\n' < "$HOME/.afx/sprint-trailer-mode" 2>/dev/null || true)"
+case "$MODE" in warn|block|off) ;; *) if [ "$(date +%Y-%m-%d)" \< "${AFX_SPRINT_GRACE_UNTIL:-2026-12-06}" ]; then MODE=warn; else MODE=block; fi;; esac
+[ "$MODE" = off ] && exit 0
+{
+  echo "afx-guard commit-msg (R88): this commit on $BR has no 'Sprint: <ROW-ID>' trailer."
+  echo "  add a last line such as:  Sprint: PERSONA-1129-17   (the row from afx-start.sh --row; a new one: afx-sprint.sh start <ROW-ID> --branch $BR)"
+} >&2
+if [ "$MODE" = block ]; then echo "  blocked. One-off skip: AFX_HOOKS_SKIP=1 (owner words only for a repeat)." >&2; exit 1; fi
+echo "  (warn mode until ${AFX_SPRINT_GRACE_UNTIL:-2026-12-06}; it blocks after. Flag: ~/.afx/sprint-trailer-mode = warn|block|off)" >&2
+exit 0

@@ -2,8 +2,9 @@
 # afx-machine-conf.sh: show or set this machine's identity for the AFX guard (~/.claude/hooks/afx-guard/machine.conf).
 # The policy guard briefing, afx-where-am-i.sh, the statusline and afx-orchestrate.sh read it. Without it the briefing
 # says machine=unknown and falls back to per-OS defaults. Keys written here (every other key, e.g. heavy_local=,
-# max_load=, is kept as it is):
+# max_load=, timer_max_load= (load limit above which the AFX timers skip a run; env AFX_TIMER_MAX_LOAD wins, default 8), is kept as it is):
 #   machine=<display name>  registry=<key of registry/paths.<key>.json>  root=<clones root>  hub=<this machine's afx-hub clone>
+#   clones=<the ONE clones root: where clones live and where the only extra checkouts go, <clones>/_wt/; read by afx_clones_root (afx-platform.sh)>
 #   scripts/afx-guard/afx-machine-conf.sh                                   print the current file and the registry's machines
 #   scripts/afx-guard/afx-machine-conf.sh --machine lenovo-windows          print what it would write (root/hub from the registry)
 #   scripts/afx-guard/afx-machine-conf.sh --machine lenovo-windows --write  write it. Owner decision 2026-10-21: an
@@ -45,6 +46,7 @@ native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else ech
 # Forward slashes: node, Git Bash and the Mac all accept them, and they survive sed and `read` unchanged.
 field() { "$PY" -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); v=d.get("paths",{}).get("hub","") if sys.argv[2]=="hub" else d.get(sys.argv[2],""); print(v.replace("\\","/"))' "$(native "$P")" "$1"; }
 ROOT=$(field root); HUBP=$(field hub)
+CLONESR=$(field clonesRoot)   # optional: the one clones root of a nested-layout machine (a Windows machine, a path under its Projects folder, confirmed 2026-11-19)
 [ -n "$ROOT" ] || { echo "paths.$KEY.json has no root" >&2; exit 1; }
 # Flat layouts (the Macs) keep every clone directly under <root>/_clones. The guard's root= is that CLONES folder: it derives the
 # reports folder (dirname(root)/_readiness) and the "one destination" check from its parent, while the registry's root is the parent.
@@ -52,9 +54,11 @@ ROOT=$(field root); HUBP=$(field hub)
 # fleet.json says which layout a device has; nested layouts (the Lenovo) keep the registry root as is.
 LAYOUT=""
 if [ -f "$REG/fleet.json" ]; then
-  LAYOUT=$("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); print(next((x.get("layout","") for x in d.get("devices",[]) if x.get("key")==sys.argv[2]), ""))' "$(native "$REG/fleet.json")" "$KEY" | tr -d '')
+  LAYOUT=$("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); print(next((x.get("layout","") for x in d.get("devices",[]) if x.get("key")==sys.argv[2]), ""))' "$(native "$REG/fleet.json")" "$KEY" | tr -d '
+')
 fi
 if [ "$LAYOUT" = "flat-clones" ]; then case "$ROOT" in */_clones) ;; *) ROOT="$ROOT/_clones" ;; esac; fi
+[ -n "$CLONESR" ] || { [ "$LAYOUT" = "flat-clones" ] && CLONESR="$ROOT"; }   # flat Macs: root= already IS the clones folder
 [ -n "$NAME" ] || NAME=$(get machine)
 [ -n "$NAME" ] || NAME="$KEY"
 
@@ -63,7 +67,9 @@ registry=$KEY
 root=$ROOT"
 [ -n "$HUBP" ] && NEW="$NEW
 hub=$HUBP"
-KEEP=$(grep -vE '^(machine|registry|root|hub)=' "$CONF" 2>/dev/null || true)
+[ -n "$CLONESR" ] && NEW="$NEW
+clones=$CLONESR"
+KEEP=$(grep -vE '^(machine|registry|root|hub|clones)=' "$CONF" 2>/dev/null || true)
 [ -n "$KEEP" ] && NEW="$NEW
 $KEEP"
 

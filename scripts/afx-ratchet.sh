@@ -27,6 +27,8 @@
 #   package-lock.json -> `npm ci`. The install goes through afx-gate-run.sh (the 3-slot lock) unless this process already runs inside a
 #   gate slot (AFX_IN_GATE_SLOT=1, exported by afx-gate-run.sh). One install per directory per run. AFX_RATCHET_NO_INSTALL=1 disables it.
 #   Overrides for tests: AFX_RATCHET_GATE_RUN=<gate wrapper script>.
+# Flaky guard (2026-10-26): a test that is new on the branch but passes when the test command runs once more is printed as FLAKY, logged
+#   to ~/.afx/ratchet-flaky.log and not counted as a regression. AFX_RATCHET_FLAKE_RETRIES=0 turns it off (default 1 re-run).
 # Base comparison (2026-10-15): a command that crashes, or a new error/failing test, is re-run on origin/<base> (AFX_RATCHET_BASE_REF) in a
 #   throwaway worktree sharing this checkout's node_modules. What also fails there is printed as PRE-EXISTING and is not new; a crash
 #   that happens only on the branch is still exit 4, a failure the base does not have is still exit 1. AFX_RATCHET_NO_BASE=1 disables it.
@@ -36,12 +38,24 @@
 # `run` executes each scope's stored commands with bash -c in <repo root>/<dir> (the repo root is the baseline file's parent's parent).
 # --lower: only when nothing regressed and something improved, rewrite the baseline file in place (min of old and current).
 set -u
+# R83: standard ~/.afx paths come from the registry (afx_home), never a literal
+_AFX_HD="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"; [ -f "$_AFX_HD/afx-home.sh" ] || _AFX_HD="${AFX_GUARD_DIR:-}"
+[ -f "$_AFX_HD/afx-home.sh" ] && . "$_AFX_HD/afx-home.sh"
+type afx_home >/dev/null 2>&1 || afx_home() { local r="${AFX_HOME_ROOT:-$HOME/.afx}" k="${1:-}" d; if [ "$k" != root ]; then for d in state logs secrets guard cache set-aside; do [ -e "$r/$d/$k" ] && { printf '%s' "$r/$d/$k${2:+/$2}"; return 0; }; done; r="$r/$k"; fi; printf '%s' "$r${2:+/$2}"; }
 case "${1:-}" in -h|--help) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]:-$0}" | sed '$d;s/^# \{0,1\}//'; exit 0;; esac
 PY=""; for c in python3 python; do if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import json' >/dev/null 2>&1; then PY="$c"; break; fi; done
 [ -z "$PY" ] && { echo "afx-ratchet: python is needed" >&2; exit 2; }
 AFX_RATCHET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"; export AFX_RATCHET_DIR
 exec "$PY" - "$@" <<'PYEOF'
-import atexit, json, os, re, shutil, subprocess, sys, tempfile
+import atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import signal
+# A gate that is killed (TERM/HUP from a timeout or the remote gate's reaper) must still drop its base worktree: atexit runs only on a normal
+# exit, so turn those signals into one (2026-11-14: two leftover afx-ratchet-base-* copies held 872 MiB of the HTR repl's RAM-backed /tmp
+# and every later typecheck was OOM-killed, exit 137).
+def _afx_sig_exit(signum, _frame): sys.exit(128 + signum)
+for _s in [getattr(signal, _n) for _n in ("SIGTERM", "SIGHUP") if hasattr(signal, _n)]:  # SIGHUP does not exist on Windows (2026-11-14: crashed every Lenovo landing)
+    try: signal.signal(_s, _afx_sig_exit)
+    except (ValueError, OSError): pass
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TSC_A = re.compile(r"(?:^|\s)([^\s()]+)\((\d+),(\d+)\): error (TS\d+): (.*)$")
@@ -64,7 +78,8 @@ def parse_tsc(text, loose):
         line = ANSI.sub("", raw).rstrip()
         m = TSC_A.search(line) or TSC_B.search(line)
         if not m: continue
-        f, code, msg = norm_path(m.group(1)), m.group(4), m.group(5).strip()[:200]
+        # roots are stripped BEFORE the cut: a message quoting an absolute path (resolved @types/react) must key the same on the base worktree
+        f, code, msg = norm_path(m.group(1)), m.group(4), strip_roots(m.group(5).strip())[:200]
         if code == "TS6305": continue
         key = "%s|%s" % (f, code) if loose else "%s|%s|%s" % (f, code, msg)
         errs[key] = errs.get(key, 0) + 1
@@ -124,6 +139,81 @@ def read(path):
 def repo_root(baseline):
     return os.path.dirname(os.path.dirname(os.path.abspath(baseline)))
 
+# Reuse of the main-gates row's typecheck (2026-11-14). afx-gate-capture.sh typecheck writes tsc-summary-<sha>.json + a log next to the gate logs.
+# THREAT MODEL (honest): this is integrity against stale or mismatched files, NOT against code running in the same row. The PR's own code runs in the
+# row and can write a clean log, hash it and write a matching summary; the hashes do not stop that (afx-ratchet-reuse.test.sh documents the limit).
+# Real fix, follow-up: run the ratchet from the trusted base copy in the process that ran the row.
+# Reuse is allowed ONLY when ALL hold (anything else re-runs tsc exactly as before, fail closed):
+#   - the summary was written at this HEAD sha AND tree (head_start == head_end == HEAD), its own hash (summary_sha256) and the log hash match,
+#     the step exited 0, age <= 1 h, and --lower is not in use;
+#   - the working tree is clean now (git status --porcelain --untracked-files=normal is empty) and the same fingerprint as at capture holds:
+#     repo toplevel (another worktree at the same sha does NOT match), pnpm-lock.yaml hash, and the digest (path+size+mtime) of gitignored
+#     non-node_modules files tsc can read (generated api clients, dist);
+#   - the row ran EXACTLY `pnpm run typecheck` and the root package.json typecheck script is the known one (libs build, then artifacts/** and ./scripts),
+#     so the scope's stored cmd (`pnpm run typecheck`, optionally with the `typecheck:libs ... || true` prebuild that the root script already ran
+#     successfully) is equivalent: any other stored cmd re-runs;
+#   - the scope dir is artifacts/* or scripts, the log has `<dir> typecheck: Done`, and NO `error TS` line in the whole log lacks a
+#     `<dir> typecheck: ` prefix (multi-line/unprefixed/root-level errors force a re-run).
+# The (0, text) returned goes through the SAME baseline comparison as a fresh run. AFX_RATCHET_REUSE_TSC=0 turns it off.
+_reuse = {"done": False, "data": None}
+ROW_ROOT_TYPECHECK = 'pnpm run typecheck:libs && pnpm -r --filter "./artifacts/**" --filter "./scripts" --if-present run typecheck'
+CANON_SCOPE_CMDS = ("pnpm run typecheck", "(pnpm -w run typecheck:libs >/dev/null 2>&1 || true); pnpm run typecheck")
+def _git(root, *args):
+    return subprocess.run(["git"] + list(args), cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+def _seal(d):
+    d = {k: v for k, v in d.items() if k != "summary_sha256"}
+    return hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def _reuse_load(root):
+    if _reuse["done"]: return _reuse["data"]
+    _reuse["done"] = True
+    try:
+        if os.environ.get("AFX_RATCHET_REUSE_TSC", "1") == "0": return None
+        sha = _git(root, "rev-parse", "HEAD"); tree = _git(root, "rev-parse", "HEAD^{tree}")
+        if not re.match(r"^[0-9a-f]{40}$", sha) or not re.match(r"^[0-9a-f]{40}$", tree): return None
+        if _git(root, "status", "--porcelain", "--untracked-files=normal") != "": return None
+        fpx = os.path.join(os.environ.get("AFX_RATCHET_DIR", ""), "afx-tsc-fingerprint.sh")
+        if not os.path.isfile(fpx): return None
+        pr = subprocess.run(["bash", fpx, "fp"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if pr.returncode != 0: return None
+        fp = json.loads(pr.stdout.decode())
+        d = os.environ.get("AFX_TSC_SUMMARY_DIR") or os.path.join(os.path.expanduser("~"), ".afx-gate-logs")
+        with open(os.path.join(d, "tsc-summary-%s.json" % sha), encoding="utf-8") as fh: s = json.load(fh)
+        if s.get("summary_sha256") != _seal(s): return None
+        if not (s.get("sha") == s.get("head_start") == s.get("head_end") == sha) or s.get("tree") != tree: return None
+        for k in ("toplevel", "lock_sha256", "ign_digest"):
+            if not fp.get(k) or s.get(k) != fp[k]: return None
+        if s.get("rc") != 0 or s.get("step") != "typecheck" or s.get("cmd") != "pnpm run typecheck": return None
+        with open(os.path.join(root, "package.json"), encoding="utf-8") as fh: pj = json.load(fh)
+        if pj.get("scripts", {}).get("typecheck") != ROW_ROOT_TYPECHECK: return None
+        age = time.time() - float(s.get("ts", 0))
+        if age < 0 or age > float(os.environ.get("AFX_RATCHET_REUSE_MAX_AGE_S", "3600")): return None
+        lp = s.get("log") or ""
+        if os.path.dirname(os.path.abspath(lp)) != os.path.abspath(d): return None
+        with open(lp, "rb") as fh: raw = fh.read()
+        if hashlib.sha256(raw).hexdigest() != s.get("log_sha256"): return None
+        text = raw.decode("utf-8", "replace")
+        for l in text.splitlines():
+            l = ANSI.sub("", l)
+            if re.search(r"error TS\d+", l) and not re.match(r"^\S+ typecheck: ", l): return None
+        _reuse["data"] = (sha, text)
+    except Exception:
+        _reuse["data"] = None
+    return _reuse["data"]
+
+def reuse_tsc(sdir, cmd, root):
+    sd = sdir.strip("/")
+    if not (sd == "scripts" or (sd.startswith("artifacts/") and sd.count("/") == 1)): return None
+    if cmd.strip() not in CANON_SCOPE_CMDS: return None
+    data = _reuse_load(root)
+    if data is None: return None
+    sha, text = data
+    pre = sd + " typecheck: "
+    lines = [ANSI.sub("", l).rstrip() for l in text.splitlines()]
+    if (pre + "Done") not in lines: return None
+    out = [l[len(pre):] for l in lines if l.startswith(pre)]
+    print("REUSE: scope %s: tsc counted from the main-gates row log at %s (row typecheck exit 0, clean tree); not re-run" % (sd, sha[:12]))
+    return 0, "\n".join(out)
+
 def run_cmd(cmd, cwd):
     p = subprocess.run(["bash", "-c", cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return p.returncode, p.stdout.decode("utf-8", "replace")
@@ -145,13 +235,96 @@ def base_ref(root):
         if p.returncode == 0: return c
     return None
 
+def _unq(t):
+    t = t.strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "'\"": t = t[1:-1]
+    return t
+
+def parse_lock(text):
+    """Line parser for pnpm-lock.yaml (v6 and v9, no YAML library). Returns (keys, deps): keys = every package/snapshot key
+    (leading '/' of the v6 form dropped; scoped names and (peer) suffixes kept), deps = {(importer, group, name): (specifier, version)}."""
+    keys = set(); deps = {}; sec = None; imp = grp = dep = None
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"): continue
+        ind = len(raw) - len(raw.lstrip(" ")); line = raw.strip()
+        if ind == 0:
+            sec = line[:-1] if line.endswith(":") else None; imp = grp = dep = None; continue
+        if sec in ("packages", "snapshots"):
+            if ind == 2 and line.endswith(":"): keys.add(_unq(line[:-1]).lstrip("/"))
+        elif sec == "importers":
+            if ind == 2 and line.endswith(":"): imp = _unq(line[:-1]); grp = dep = None; deps.setdefault((imp, None, None), None)
+            elif ind == 4 and line.endswith(":"): grp = line[:-1]; dep = None
+            elif ind == 6 and line.endswith(":") and imp is not None: dep = _unq(line[:-1]); deps[(imp, grp, dep)] = ["", ""]
+            elif ind == 8 and dep is not None and (imp, grp, dep) in deps:
+                k, _, v = line.partition(":")
+                if k == "specifier": deps[(imp, grp, dep)][0] = _unq(v)
+                elif k == "version": deps[(imp, grp, dep)][1] = _unq(v)
+    return keys, deps
+
+def lock_stale_reason(want_text, have_text):
+    """None when the installed lockfile copy is a consistent subset of pnpm-lock.yaml; else a short reason. A filtered install or a
+    platform that skips optional deps writes a SUBSET: that is fine. Only a missing or conflicting key / specifier / version is stale."""
+    wk, wd = parse_lock(want_text); hk, hd = parse_lock(have_text)
+    miss = sorted(hk - wk)
+    if miss: return "installed package %s is not in pnpm-lock.yaml" % miss[0]
+    for (imp, grp, dep), sv in sorted(hd.items(), key=lambda kv: str(kv[0])):
+        if dep is None:
+            if (imp, None, None) not in wd: return "installed importer %s is not in pnpm-lock.yaml" % imp
+            continue
+        if (imp, grp, dep) not in wd: return "installed %s dependency %s of %s is not in pnpm-lock.yaml" % (grp, dep, imp)
+        if wd[(imp, grp, dep)] != sv: return "%s of %s: installed %s, lockfile %s" % (dep, imp, "@".join(x for x in sv if x), "@".join(x for x in wd[(imp, grp, dep)] if x))
+    return None
+
+def stale_die(root, msg):
+    mk = os.environ.get("AFX_RATCHET_MARKER")
+    if mk:
+        try:
+            with open(mk, "w") as fh: fh.write("stale %s\n" % root)
+        except OSError: pass
+    die(4, msg)
+
+def check_env_fresh(root):
+    """2026-11-14: the base copy borrows this checkout's node_modules. If that install predates pnpm-lock.yaml, base and head
+    typecheck against different dependency sets and unrelated scopes read as NEW. Exit 4, no NEW rows."""
+    lock = os.path.join(root, "pnpm-lock.yaml")
+    if not os.path.isfile(lock):
+        ws = os.path.isfile(os.path.join(root, "pnpm-workspace.yaml"))
+        if not ws:
+            try:
+                with open(os.path.join(root, "package.json")) as fh: ws = str(json.load(fh).get("packageManager", "")).startswith("pnpm@")
+            except (OSError, ValueError): pass
+        if ws: stale_die(root, "ratchet environment stale: pnpm-lock.yaml is missing in %s (a pnpm project): generate it with pnpm install and commit it" % root)
+        return
+    inst = os.path.join(root, "node_modules", ".pnpm", "lock.yaml")
+    def installed():
+        try:
+            with open(inst, encoding="utf-8", errors="replace") as fh: return fh.read()
+        except OSError: return None
+    with open(lock, encoding="utf-8", errors="replace") as f1: want = f1.read()
+    have = installed()
+    if have is None:
+        # 2026-11-29 (ysio / afx-template small landings stopped here): a scope install (artifacts/ysio-mobile) does not create the
+        # root's node_modules/.pnpm/lock.yaml, and a fresh per-branch gate dir has no root install. Install the root the same way the
+        # main-gates row does (frozen, from the root, through the gate lock), then compare again. AFX_RATCHET_NO_INSTALL=1 skips this.
+        ensure_deps("root", root, force=True)
+        have = installed()
+    if have is None:
+        stale_die(root, "ratchet environment stale: run pnpm install --frozen-lockfile in %s (no node_modules/.pnpm/lock.yaml after the root install)" % root)
+    why = lock_stale_reason(want, have)
+    if why: stale_die(root, "ratchet environment stale: run pnpm install --frozen-lockfile in %s (%s)" % (root, why))
+
 def base_tree(root):
     """Lazily create a detached worktree of the base ref, with every node_modules of this checkout linked in. None if impossible."""
     if _base["tried"]: return _base["dir"]
     _base["tried"] = True
     ref = base_ref(root)
     if not ref: return None
+    check_env_fresh(root)
     tmp = tempfile.mkdtemp(prefix="afx-ratchet-base-"); wt = os.path.join(tmp, "wt")
+    # pid file: the remote gate's reaper skips a copy whose pid is still alive (a live run is never reaped)
+    try:
+        with open(os.path.join(tmp, "afx-ratchet.pid"), "w") as fh: fh.write(str(os.getpid()) + "\n")
+    except OSError: pass
     p = subprocess.run(["git", "-C", root, "worktree", "add", "--detach", "-q", wt, ref], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
         shutil.rmtree(tmp, ignore_errors=True); return None
@@ -205,19 +378,77 @@ def base_run(root, scope_dir, cmd):
 REPLIT_MIRROR = "http://package-firewall.replit.local/npm/"
 _installed = set()
 
-def ensure_deps(name, cwd):
+def workspace_root(cwd):
+    """The nearest parent of cwd (inside the same git checkout) with pnpm-workspace.yaml and pnpm-lock.yaml, else None."""
+    d = os.path.dirname(os.path.abspath(cwd))
+    while True:
+        if os.path.isfile(os.path.join(d, "pnpm-workspace.yaml")) and os.path.isfile(os.path.join(d, "pnpm-lock.yaml")): return d
+        if os.path.exists(os.path.join(d, ".git")): return None
+        up = os.path.dirname(d)
+        if up == d: return None
+        d = up
+
+def member_has_deps(cwd):
+    """True when cwd/package.json declares at least one dependency (dependencies, devDependencies, peerDependencies or
+    optionalDependencies). An unreadable package.json counts as having dependencies, so the install is still attempted."""
+    try:
+        with open(os.path.join(cwd, "package.json"), encoding="utf-8") as fh: pj = json.load(fh)
+    except (OSError, ValueError): return True
+    return any(isinstance(pj.get(k), dict) and pj.get(k) for k in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"))
+
+def root_install_needed(ws, cwd):
+    """True when the workspace root's install cannot serve the member at cwd: no node_modules/.pnpm/lock.yaml record at the root, the
+    member has dependencies but no node_modules, or the record (a filtered or partial install writes a subset) lacks the member's
+    importer although pnpm-lock.yaml has it. The root install itself is deduplicated by ensure_deps, so asking again is free."""
+    rec = os.path.join(ws, "node_modules", ".pnpm", "lock.yaml")
+    if not os.path.isfile(rec): return True
+    if not member_has_deps(cwd): return False
+    if not os.path.isdir(os.path.join(cwd, "node_modules")): return True
+    try:
+        with open(os.path.join(ws, "pnpm-lock.yaml"), encoding="utf-8", errors="replace") as f1, open(rec, encoding="utf-8", errors="replace") as f2:
+            wd, hd = parse_lock(f1.read())[1], parse_lock(f2.read())[1]
+    except OSError: return True
+    imp = os.path.relpath(cwd, ws).replace(os.sep, "/")
+    return (imp, None, None) in wd and (imp, None, None) not in hd
+
+def ensure_deps(name, cwd, force=False):
     """Install a scope's own dependencies (frozen) when it has package.json + its own lockfile but no node_modules.
+    force=True installs even when node_modules exists (the root check: a root node_modules without the pnpm install record is not fresh).
     Exits 6 with a distinct message when the install fails; returns quietly when nothing needs doing."""
     if os.environ.get("AFX_RATCHET_NO_INSTALL") == "1": return
     cwd = os.path.abspath(cwd)
     if cwd in _installed: return
-    if not os.path.isfile(os.path.join(cwd, "package.json")) or os.path.isdir(os.path.join(cwd, "node_modules")): return
+    if not os.path.isfile(os.path.join(cwd, "package.json")): return
+    # 2026-11-30 (three venture lands on cold repl gate dirs: "Cannot find module 'node:fs'", TS2688 types node): a scope inside a pnpm
+    # workspace needs the WORKSPACE ROOT installed (root-hoisted @types/node, tsc) before its own tsc or tests, whatever its own
+    # node_modules looks like: a partial stub (left by a filtered install) used to return here and skip the root install. Installed once.
+    ws = None if force else workspace_root(cwd)
+    if ws and root_install_needed(ws, cwd): ensure_deps("root for %s" % name, ws, force=True)
+    if not force and os.path.isdir(os.path.join(cwd, "node_modules")): return
     if os.path.isfile(os.path.join(cwd, "pnpm-lock.yaml")):
         cmd, lock = ["pnpm", "install", "--frozen-lockfile"], None
+        # 2026-11-30 (a venture repl hit ENOSPC, others had "node_modules missing" after the root install landed): on a repl the gate dir
+        # sits on the 4 GB home tmpfs and the remote gate installs with --store-dir $HOME/.pnpm-store, so packages hard-link from the
+        # same disk. Without it pnpm used the workspace store on the other disk and COPIED every file into the tmpfs until it was full.
+        # Same store as the remote gate: AFX_PNPM_STORE_DIR, else $HOME/.pnpm-store when it exists.
+        store = os.environ.get("AFX_PNPM_STORE_DIR") or os.path.join(os.path.expanduser("~"), ".pnpm-store")
+        if os.environ.get("AFX_PNPM_STORE_DIR") or os.path.isdir(store): cmd += ["--store-dir", store]
     elif os.path.isfile(os.path.join(cwd, "package-lock.json")):
         cmd, lock = ["npm", "ci", "--no-audit", "--no-fund"], os.path.join(cwd, "package-lock.json")
     else:
-        return  # no lockfile of its own: nothing to install frozen (the repo-root install covers workspace members)
+        # No lockfile of its own: a workspace member, installed by the repo-root install. 2026-11-30 (afx-template
+        # artifacts/template-api-server "tsc not found", a venture api-server TS2688 "types node"): the root counted as installed (its
+        # node_modules/.pnpm/lock.yaml existed, from an earlier or filtered install) while this member had no node_modules. Install the
+        # workspace root once (frozen, same store and gate lock), then insist the member has node_modules.
+        # 2026-11-30 (a venture types-only package): a member that declares no dependencies gets no node_modules from any install, so
+        # there is nothing to install and its absence is not a stale environment; its tsc resolves from the workspace root.
+        if not member_has_deps(cwd): return
+        ws = workspace_root(cwd)
+        if ws:
+            ensure_deps("root for %s" % name, ws, force=True)
+            if not os.path.isdir(os.path.join(cwd, "node_modules")):
+                stale_die(ws, "ratchet environment stale: scope %s has no node_modules in %s after pnpm install --frozen-lockfile in %s (is it a pnpm-workspace.yaml member?)" % (name, cwd, ws))
+        return
     _installed.add(cwd)
     env = dict(os.environ); env["CI"] = "true"
     orig = None
@@ -229,6 +460,8 @@ def ensure_deps(name, cwd):
             orig = txt
             with open(lock, "w", encoding="utf-8", newline="") as fh: fh.write(txt.replace(REPLIT_MIRROR, "https://registry.npmjs.org/"))
     run = list(cmd)
+    exe = shutil.which(run[0])  # Windows: pnpm/npm are pnpm.cmd/npm.cmd, which subprocess without a shell cannot find by bare name ([WinError 2])
+    if exe: run[0] = exe
     if os.environ.get("AFX_IN_GATE_SLOT") != "1":
         gate = os.environ.get("AFX_RATCHET_GATE_RUN") or os.path.join(os.environ.get("AFX_RATCHET_DIR", ""), "afx-gate-run.sh")
         if os.path.isfile(gate):
@@ -248,8 +481,26 @@ def ensure_deps(name, cwd):
         print("RATCHET: INSTALL FAILED for scope %s: `%s` exited %d in %s." % (name, " ".join(cmd), rc, cwd))
         print("  This is a dependency/environment problem, not a test or typecheck regression: nothing was compared.")
         sys.exit(6)
+    # 2026-11-30 (a venture branch landing on its Replit): the install exited 0 but left no node_modules, and the next tsc reported
+    # "TS2688 Cannot find type definition file for 'node'" as a typecheck failure. An install that links nothing is an environment problem too.
+    if cmd[0] in ("pnpm", "npm") and not os.path.isdir(os.path.join(cwd, "node_modules")):
+        print("\n".join(text.rstrip().splitlines()[-20:]))
+        print("RATCHET: INSTALL INCOMPLETE for scope %s: `%s` exited 0 but %s has no node_modules." % (name, " ".join(cmd), cwd))
+        print("  This is a dependency/environment problem, not a test or typecheck regression: nothing was compared.")
+        sys.exit(6)
 
 def tsc_total(errors): return sum(errors.values())
+
+FLAKE_RETRIES = int(os.environ.get("AFX_RATCHET_FLAKE_RETRIES", "1") or 0)
+def flake_log(scope, names):
+    """Append flaky test names to $(afx_home ratchet-flaky.log) (one line each) so a test that keeps flaking can be found and fixed."""
+    try:
+        d = os.path.join(os.path.expanduser("~"), ".afx"); os.makedirs(d, exist_ok=True)
+        import time
+        with open(os.path.join(d, "ratchet-flaky.log"), "a") as f:
+            for n in names: f.write("%s\t%s\t%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), scope, n))
+    except Exception:
+        pass
 
 def check_scope(name, sc, cur_tsc, cur_tests, out):
     """returns (regressed, improved, lowered_scope_or_None)"""
@@ -386,6 +637,13 @@ def main():
         return cmd_check(a, {name: (ct, cte)})
     if sub == "run":
         cur = {}; root = repo_root(a["baseline"]); note_root(root)
+        # 2026-11-30 (a venture main: its mobile app scope 0 -> 545 tsc errors, "Cannot find module 'node:fs'"): a sub-directory scope resolves types
+        # (@types/node ...) from the repo root's node_modules, but scopes run in name order ("artifacts/..." before "root") and a --scope run never
+        # reached the root scope at all, so the app's tsc ran on a fresh gate dir with no root install. Install the root scope first.
+        sel = [sc for n, sc in d["scopes"].items() if not a.get("scope") or n == a["scope"]]
+        if any(os.path.normpath(sc.get("dir", ".")) != "." for sc in sel):
+            for n, sc in sorted(d["scopes"].items()):
+                if os.path.normpath(sc.get("dir", ".")) == "." and ("tsc" in sc or "tests" in sc): ensure_deps(n, root)
         for name, sc in sorted(d["scopes"].items()):
             if a.get("scope") and name != a["scope"]: continue
             sdir = sc.get("dir", "."); cwd = os.path.join(root, sdir)
@@ -394,7 +652,7 @@ def main():
             ct = cte = None
             if "tsc" in sc:
                 if not sc["tsc"].get("cmd"): die(2, "scope %s has no stored tsc cmd; use check with --tsc-log" % name)
-                cmd = sc["tsc"]["cmd"]; rc, text = run_cmd(cmd, cwd); ct = parse_tsc(text, loose)
+                cmd = sc["tsc"]["cmd"]; rc, text = (None if a.get("lower") else reuse_tsc(sdir, cmd, root)) or run_cmd(cmd, cwd); ct = parse_tsc(text, loose)
                 if rc != 0 and not ct:
                     br = base_run(root, sdir, cmd)
                     if br is not None and br[0] != 0 and not parse_tsc(br[1], loose):
@@ -432,6 +690,19 @@ def main():
                             if pre:
                                 print("PRE-EXISTING: scope %s: %d failing test(s) not in the baseline file also fail on %s in this environment: not counted as new" % (name, len(pre), br[2]))
                                 cte = [t for t in cte if t not in pre]
+                        # Flaky guard: a test that is new here but passes when the test command is run once more is reported as FLAKY and
+                        # not counted as a regression (one flake no longer costs a whole landing). It still fails if it fails both times.
+                        new_now = [t for t in cte if t not in base_fail]
+                        if new_now and FLAKE_RETRIES > 0:
+                            for _ in range(FLAKE_RETRIES):
+                                rc2, text2 = run_cmd(cmd, cwd); again = set(parse_tests(text2))
+                                if rc2 != 0 and not again: break   # the re-run crashed: no evidence either way, keep the first result
+                                flaky = [t for t in new_now if t not in again]
+                                if flaky:
+                                    for t in flaky: print("FLAKY: scope %s: test passed on re-run, not counted as new: %s" % (name, t))
+                                    flake_log(name, flaky)
+                                    cte = [t for t in cte if t not in flaky]; new_now = [t for t in new_now if t not in flaky]
+                                if not new_now: break
             cur[name] = (ct, cte)
         if not cur: die(2, "no matching scope to run")
         if all(ct is None and cte is None for ct, cte in cur.values()):

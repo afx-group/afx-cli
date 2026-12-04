@@ -57,7 +57,7 @@ Without either, neutral built-in defaults apply.
 
 ## License and trademarks
 
-Apache License 2.0, see `LICENSE` and `NOTICE`. "AFX" and "#AllForX" are trademarks of AFX Holdings and are not licensed by the Apache License 2.0.
+Apache License 2.0, see `LICENSE` and `NOTICE`. "AFX" and "#AllForX" are trademarks of The All For X Project, LLC and are not licensed by the Apache License 2.0.
 
 ## Contributing
 

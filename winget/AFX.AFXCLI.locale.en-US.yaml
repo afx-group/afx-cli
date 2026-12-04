@@ -1,8 +1,8 @@
 # NOT SUBMITTED. See AFX.AFXCLI.yaml.tmpl.
 PackageIdentifier: AFX.AFXCLI
-PackageVersion: 0.1.4
+PackageVersion: 0.1.5
 PackageLocale: en-US
-Publisher: AFX Holdings
+Publisher: The All For X Project, LLC
 PackageName: AFX CLI
 PackageUrl: https://allforxproject.com/products/afx-cli
 License: Apache-2.0

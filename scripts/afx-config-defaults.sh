@@ -9,6 +9,8 @@ _afx_config_default() {
     extraOrgs) echo "" ;;
     clonesRootMac) echo "~/afx/clones" ;;
     clonesRootWindows) echo "~/afx/clones" ;;
+    docsRootMac) echo "" ;;
+    docsRootWindows) echo "" ;;
     registryFile) echo "~/.afx/afx-projects.json" ;;
     brand) echo "AFX CLI" ;;
     quickstartDoc) echo "" ;;

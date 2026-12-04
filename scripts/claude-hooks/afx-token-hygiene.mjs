@@ -12,7 +12,7 @@
 // Each kind nudges at most MAX_PER_KIND times per session. State: ~/.claude/afx-token-hygiene-state.json (override
 // AFX_TOKEN_HYGIENE_STATE), written ONLY by this hook (tmp file + rename), pruned to 40 sessions / 7 days.
 // Off switch: AFX_TOKEN_HYGIENE=off. Hook JSON on stdin; context JSON on stdout (same shape as afx-local-hint.mjs).
-import { readFileSync, writeFileSync, renameSync, statSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, statSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,10 +24,10 @@ const MAX_FILE_SCAN = 8 * 1024 * 1024;
 const BIG_FILE_BYTES = 200 * 1024;
 
 export const MESSAGES = {
-  transcript: (mb) => `AFX token hygiene: this session's transcript is about ${mb} MB. Every turn re-reads it. At a clean point write a hand-off doc (goal, branch, worktree, SHAs, what is left, next commands) to git or memory and continue in a fresh session instead of re-deriving. See TOKEN_EFFICIENCY.md section 3.`,
-  read: (n) => `AFX token hygiene: Read without a limit on a file of about ${n} lines. Use offset/limit for the part you need, or grep -n / grep -c first. See TOKEN_EFFICIENCY.md section 4.`,
-  bash: (why) => `AFX token hygiene: ${why}. Bound the output (head/tail/grep -c/wc -l, a path range) or run it via scripts/afx-guard/afx-gate-run.sh so only a digest reaches the context. See TOKEN_EFFICIENCY.md section 4.`,
-  wake: (s) => `AFX token hygiene: a ${s}s wake-up or sleep is a polling loop. Agents and background jobs notify on completion, and a cache idle for minutes counts in full next turn. Prefer waiting for the notification; if you must schedule, use ${MIN_WAKEUP_S}s or more unless external state really changes faster. See TOKEN_EFFICIENCY.md section 2.`,
+  transcript: (mb) => `AFX: transcript ~${mb} MB, re-read every turn. At a clean point write a hand-off doc and continue in a fresh session.`,
+  read: (n) => `AFX: Read without a limit on ~${n} lines. Use offset/limit or grep -n first.`,
+  bash: (why) => `AFX: ${why}. Bound it (head/tail/grep -c/wc -l) or run via scripts/afx-guard/afx-gate-run.sh.`,
+  wake: (s) => `AFX: a ${s}s wake-up or sleep is a polling loop. Wait for the notification, or use ${MIN_WAKEUP_S}s+.`,
 };
 
 const BOUND = /\|\s*(head|tail|grep|egrep|rg|wc|sort\s+\|\s*uniq|awk|sed|cut|less)\b|>\s*\S|\bgrep\b|--(tail|lines|since)\b|\s-n\s*\d|--max-count|\s-\d+\b|afx-gate-run|afx-digest/;
@@ -123,4 +123,4 @@ function main() {
   } catch { /* fail open */ }
   process.exit(0);
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) main();

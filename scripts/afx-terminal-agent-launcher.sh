@@ -17,6 +17,7 @@
 #   scripts/afx-guard/afx-terminal-agent-launcher.sh <key>
 #   scripts/afx-guard/afx-terminal-agent-launcher.sh htr --no-fetch
 #   scripts/afx-guard/afx-terminal-agent-launcher.sh hub --no-claude     # status only, don't launch
+#   scripts/afx-guard/afx-terminal-agent-launcher.sh pyp --prompt-file=/abs/brief.md   # window starts on that task brief
 #
 # Config resolution order: $AFX_PROJECTS_JSON, then afx-projects.json next
 # to this script, then ~/afx-projects.json. None of these are committed
@@ -35,7 +36,7 @@ set -u
 DIR="${AFX_GUARD_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 . "$DIR/afx-platform.sh"
 
-HERE=0; NO_FETCH=0; NO_CLAUDE=0; LIST=0; PROJECT=""; MODEL=""; AT_PROJECT=0
+HERE=0; NO_FETCH=0; NO_CLAUDE=0; LIST=0; PROJECT=""; MODEL=""; AT_PROJECT=0; PROMPT_FILE=""
 START_DIR="${AFX_LAUNCH_DIR:-$HOME}"
 for a in "$@"; do
   case "$a" in
@@ -45,18 +46,21 @@ for a in "$@"; do
     --no-fetch) NO_FETCH=1 ;;
     --no-claude) NO_CLAUDE=1 ;;
     --model=*) MODEL="${a#--model=}" ;;
+    --prompt-file=*) PROMPT_FILE="${a#--prompt-file=}" ;;
     -*) ;;
     *) [ -z "$PROJECT" ] && PROJECT="$a" ;;
   esac
 done
 
 CONFIG="${AFX_PROJECTS_JSON:-}"
+# The registry lives in the AllForX root (afx_registry_path, afx-hub-path.sh); legacy places still work, with one warning line.
+if [ -z "$CONFIG" ] && [ -f "$DIR/afx-hub-path.sh" ]; then CONFIG="$(. "$DIR/afx-hub-path.sh"; afx_registry_path)" || CONFIG=""; fi
 # afx-projects.json; the pre-0.1.3 name is still read so existing installs keep working.
 for _d in "$DIR" "$HOME"; do for _n in afx-projects.json allforx-projects.json; do
   [ -z "$CONFIG" ] && [ -f "$_d/$_n" ] && CONFIG="$_d/$_n"
 done; done
 if [ -z "$CONFIG" ] || [ ! -f "$CONFIG" ]; then
-  echo "Missing afx-projects.json (checked \$AFX_PROJECTS_JSON, $DIR/afx-projects.json, $HOME/afx-projects.json)." >&2
+  echo "Missing afx-projects.json (checked \$AFX_PROJECTS_JSON, <AllForX root>/afx-projects.json, $DIR/afx-projects.json, $HOME/afx-projects.json)." >&2
   echo "Copy $DIR/afx-projects.example.json to one of those paths and fill in this machine's real paths." >&2
   exit 2
 fi
@@ -153,6 +157,13 @@ LAUNCH_DIR="$START_DIR"; [ "$AT_PROJECT" = 1 ] && LAUNCH_DIR="$PPATH"
 if [ "$AT_PROJECT" != 1 ]; then
   CTX="Session started at the home folder $START_DIR by owner decision (2026-10-14), not inside a clone. Focus project: $PNAME, canonical clone $PPATH, repo $PREPO, work branches target origin/$PTARGET. Do project work in a worktree under $PPATH/.claude/worktrees/<name>; never git init or clone a project; never touch uncommitted changes you did not make. Land with afx-land.sh (AFX_GUARD_DIR) from a wip/ worktree."
   CLAUDE_ARGS+=(--append-system-prompt "$CTX")
+fi
+# --prompt-file=PATH: the session starts with a first message pointing at a task brief (the file is read by the session, so
+# only its absolute path travels through the Terminal command line; owner 2026-11-23: many windows, each with its own task).
+if [ -n "$PROMPT_FILE" ]; then
+  [ -f "$PROMPT_FILE" ] || { echo "--prompt-file not found: $PROMPT_FILE" >&2; exit 2; }
+  PROMPT_FILE="$(cd "$(dirname "$PROMPT_FILE")" && pwd)/$(basename "$PROMPT_FILE")"
+  CLAUDE_ARGS+=("Your task brief is the file $PROMPT_FILE. Read it fully, then carry it out to the end.")
 fi
 
 if [ "$HERE" = 1 ] || [ "$(afx_platform_os)" != mac ] || ! command -v osascript >/dev/null 2>&1; then
