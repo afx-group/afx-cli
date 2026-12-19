@@ -20,6 +20,7 @@ const isMain = () => { try { return !!process.argv[1] && realpathSync(fileURLToP
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { afxHome } from "./afx-home.mjs";
 
 // Neutral built-ins: the free core knows no organisation. A tenant's values come from ~/.afx/afx.config.json (`afx init`)
 // or, for AFX's own machines, from the private preset afx-config.afx.json. Keep afx-config-defaults.sh equal to this.
@@ -29,6 +30,8 @@ export const DEFAULTS = Object.freeze({
   extraOrgs: Object.freeze([]),
   clonesRootMac: "~/afx/clones",
   clonesRootWindows: "~/afx/clones",
+  docsRootMac: "",
+  docsRootWindows: "",
   registryFile: "~/.afx/afx-projects.json",
   brand: "AFX CLI",
   quickstartDoc: "",
@@ -56,7 +59,16 @@ export function loadPreset({ env = process.env, file = PRESET_FILE } = {}) {
 
 export function configPath(env = process.env, home = userHome(env)) {
   if (env.AFX_CONFIG) return env.AFX_CONFIG;
-  return join(home, ".afx", "afx.config.json");
+  try {
+    return afxHome("afx.config.json", "", { home: home });
+  } catch (e) {
+    // The public core build ships afx-home.mjs without registry/afx-home-layout.json (it names tenant folders). Same rule as afxHome:
+    // state/afx.config.json once the home has the new layout (state/layout.json), unless only the legacy file is there.
+    if (e.code !== "ENOENT") throw e;
+    const root = env.AFX_HOME_ROOT || join(home, ".afx"), legacy = join(root, "afx.config.json"), next = join(root, "state", "afx.config.json");
+    if (!existsSync(join(root, "state", "layout.json"))) return legacy;
+    return !existsSync(next) && existsSync(legacy) ? legacy : next;
+  }
 }
 
 // Returns { config, source, error }. A missing file is not an error; an unreadable or invalid one is reported and the

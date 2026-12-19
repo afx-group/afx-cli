@@ -167,6 +167,23 @@ skip_path() {  # $1 = path relative to root; return 0 if expected-to-have-consta
   return 1
 }
 
+# File list for one root (relative paths). 2026-11-16: with AFX_LINT_STAGED=1 (the pre-commit hook) only staged files
+# under the root are scanned; otherwise `git ls-files` inside a git work tree, never a filesystem walk of a repo that holds
+# sibling worktrees. Outside git: find with node_modules/.git/dist/.claude/worktrees pruned.
+list_scan_files() {
+  local root="$1" top
+  top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [ -n "$top" ]; then
+    if [ "${AFX_LINT_STAGED:-0}" = "1" ]; then
+      git -C "$root" diff --cached --relative --name-only --diff-filter=ACMR -- .
+    else
+      git -C "$root" ls-files -- .
+    fi | grep -E '\.(ts|tsx|js|jsx)$' | grep -vE '(^|/)(node_modules|dist)/|(^|/)\.claude/worktrees/' | sort
+  else
+    (cd "$root" && find . \( -name node_modules -o -name .git -o -name dist -o -path '*/.claude/worktrees' \) -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' \) -print 2>/dev/null | sed 's|^\./||' | sort)
+  fi
+}
+
 run_scan() {  # $1 = strict(0/1); rest = roots. Prints candidates + summary; returns per --strict.
   local strict="$1"; shift
   local roots=("$@") root f out cands=0 files=0 skipped=0 labeled=0 scanned=0 line snippet
@@ -188,7 +205,7 @@ run_scan() {  # $1 = strict(0/1); rest = roots. Prints candidates + summary; ret
       done <<EOT
 $out
 EOT
-    done < <(cd "$root" && find . \( -name node_modules -o -name .git \) -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' \) -print 2>/dev/null | sed 's|^\./||' | sort)
+    done < <(list_scan_files "$root")
   done
   echo "afx-fake-data-lint: $cands candidate(s) in $files file(s); scanned=$scanned, skipped-by-path=$skipped, labeled-demo-files-noted=$labeled. ADVISORY: review each; add an 'afx-fake-data-ok' comment or a visible demo label if intentional."
   if [ "$strict" = "1" ] && [ "$cands" -gt 0 ]; then return 1; fi

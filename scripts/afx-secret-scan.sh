@@ -69,6 +69,8 @@ for f in $FILES; do
       if (lit ~ /\// && lit ~ /^[a-z.\/_-]+$/) continue
       # single-case slug with separators (storage key / identifier names), not a secret
       if (lit ~ /[_-]/ && (lit !~ /[A-Z]/ || lit !~ /[a-z]/)) continue
+      # a git commit SHA / sha256 digest recorded under a *_SHA / *_HASH / *_COMMIT / *_DIGEST name (generated pins such as HUB_POOL_SHA) is not a secret
+      if (lit ~ /^[0-9a-f]+$/ && (length(lit) == 40 || length(lit) == 64) && tolower(name) ~ /(sha|commit|hash|digest|checksum)$/) continue
       envstyle = (name ~ /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/)
       keyname = (tolower(name) ~ /(key|secret|token|password|passwd|credential)/)
       if (name == "key" && op == "=") continue

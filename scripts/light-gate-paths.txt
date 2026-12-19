@@ -1,0 +1,33 @@
+# light-gate-paths.txt: the config-only allowlist for afx-land.sh's LIGHT GATE (2026-10-28).
+# When EVERY path changed by a landing matches one pattern here, afx-land runs the cheap gate (git diff --check, JSON/TOML parse)
+# instead of the repo's full main-gates row; the PR Evidence says "light gate (config-only)". One shell glob per line (`*` also
+# crosses `/`), `#` starts a comment. Any path that matches nothing here gets the FULL gate (fail closed).
+# NEVER add source code, migrations/SQL, lockfiles, hooks, scripts, workflows or env/key files: afx-land.sh also refuses those
+# through a built-in never list, even if a line here would match them. This file is read from the guard directory, not from the
+# PR branch, so a PR cannot widen its own allowlist (editing this file is itself a non-allowlisted path = full gate).
+.npmrc
+.replit
+.gitignore
+.replitignore
+.nvmrc
+.node-version
+.editorconfig
+.prettierrc*
+.replit-artifact/*.toml
+*/.replit-artifact/*.toml
+replit.nix
+.github/dependabot.yml
+docs/*
+*/docs/*
+*.md
+*.mdc
+nav.json
+*/nav.json
+*/nav-*.json
+*/navigation*.json
+*/config/*.json
+*/data/*.json
+# 2026-12-01 (row MAC-1124-018): per-machine and archived sprint views. Plain CSV, no install or build; a file that a test file names
+# (the root sprint CSV, some machine views) still takes the full gate through the test-reference rule in afx-land.sh.
+sprints/machines/*.csv
+sprints/archive/*.csv

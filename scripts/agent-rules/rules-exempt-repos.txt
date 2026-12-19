@@ -1,0 +1,5 @@
+# Repos that must NOT carry the generated AFX operating-rules files (AGENTS.md, replit.md, .cursor rules, copilot-instructions, CONVENTIONS.md).
+# Why: the block holds internal paths, process detail and owner-facing text, which must not be published in a PUBLIC repo.
+# One GitHub slug per line (owner/name, case-insensitive); # starts a comment. Read by afx-agent-rules-sync.sh (--check and --write)
+# and therefore by the afx-land rules check. Adding a repo here needs the Mac lead's review (it switches the check off for that repo).
+afx-group/afx-cli

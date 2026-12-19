@@ -14,6 +14,11 @@ NOT automatically live; sync to `~/.claude/hooks/afx-guard/` to activate.
   `--registry-check`, flags registry drift (wrong origin or default branch, duplicate clones, dirty or behind
   canonical clones). Run daily by `afx-sweep.sh` on machines that have `afx-projects.json`; output
   `BRANCH_CENSUS_LATEST.md`. Test: `afx-branch-census.test.sh`. Why it exists: `artifacts/afx-website/docs/AFX_FLEET_COHERENCE.md`.
+- `afx-registry-relocate.sh` — moves this machine's project registry into the main folder (the AllForX root): dry run by default,
+  `--apply` moves the first legacy file found to `<root>/afx-projects.json` (the `allforx-` name becomes `afx-`), refuses when the
+  target differs (prints both sha256 prefixes). The resolver every script uses is `afx_registry_path` in `afx-hub-path.sh`
+  (`afx_registry_path.py` for Python; `afx-hub-path.sh --registry` prints it): `$AFX_REGISTRY`, `$AFX_PROJECTS_JSON`, then
+  `<root>/afx-projects.json`, then the legacy places with one stderr warning. Test: `afx-registry-relocate.test.sh`.
 - `afx-pr-ready.sh` — lists open PRs that are safe to merge by rule (Evidence in the body, clean, mergeable) and merges them
   only with `--execute`, capped per run. Hard stops: a secret or `.env` value in the diff, and destructive SQL without a
   `snapshot: <ref>` line naming an `archive/` or `refs/afx/` ref that exists on origin (checked with `git ls-remote`). Test: `afx-pr-ready.test.sh`.
@@ -23,6 +28,7 @@ NOT automatically live; sync to `~/.claude/hooks/afx-guard/` to activate.
   `afx-pr-ready.sh --pr N`, merges with a normal merge commit, verifies the tip is in the default branch, and deletes its own
   branch. Only the hard stops above (secret or `.env` value, destructive SQL without a real snapshot ref) need the label `owner-ok`;
   mass deletions, deploy config, package.json, lockfiles, rules files and the registry are normal changes. Test: `afx-land.test.sh`.
+  Owner standing approval 2026-11-16: with `owner_ok_auto=1` in `machine.conf` (env `AFX_OWNER_OK_AUTO=1|0` wins) afx-land adds `owner-ok` itself when it is the only thing missing (logged to OVERRIDES.log, PR comment); a secret/`.env` value or destructive SQL is never waived that way.
 - `afx-ratchet.sh` — error ratchet for red baselines: a committed `.afx/ratchet-baseline.json` (tsc error keys, failing test names); fails only on
   NEW errors, prints the burn-down, `--lower` locks it in. `afx-land.sh` runs it only when the repo has that file. Docs: `docs/ops/ERROR_RATCHET.md`.
   Optional GitHub check templates (never the merge gate) are in `github-templates/`; branch-protection plan: `docs/ops/REQUIRED_CHECKS_2026-10-08.md`. Test: `afx-ratchet.test.sh`.
@@ -49,3 +55,12 @@ NOT automatically live; sync to `~/.claude/hooks/afx-guard/` to activate.
     run by `afx-ship-all.sh` after the install and before the prebuild.
   - `afx-venture-health-sweep.sh [--write]` - runs the gate for every venture and writes the `~/.afx/agents/VENTURE_HEALTH.md` table (dry run by default; no launchd job installed).
   - `afx-sim-check.sh` / `afx-frame-compare.py`: exit 33 when the final simulator frame is the iOS home screen (SpringBoard); the alive check is scoped to the check's own device.
+
+- Sprint rows and landing order (owner rules N14 and N4, 2026-11-19):
+  - `afx-sprint-row.mjs` - every verified merge, in any repo, queues its sprint row in `~/.afx/sprint-pending.tsv` (`afx-land.sh` calls `enqueue <owner/repo> <pr>` after the
+    merge, best effort; the id comes from a `sprint: LNV-123` line in the PR body, else a new `PR-<repo>-<pr>`; the merge sha is read from `gh pr view --json mergeCommit,state`).
+    `ops <ID> --ref <log>` queues an ops row with no PR. `--flush [--commit]`, run in a hub wip worktree, writes the queue into `MASTER_SPRINT.csv`, runs `afx-sprint-md --write` and
+    `--check`, and restores the CSV and keeps the queue if either fails. A Done row needs a 7-40 hex `merge_sha` or `ref:<log or ledger>` in that cell (`doneHasProof` in `afx-sprint-md.mjs`,
+    enforced by `afx-sprint-md.test.mjs`). Tests: `node --test scripts/afx-guard/afx-sprint-row.test.mjs`, `bash scripts/afx-guard/afx-land-sprint-row.test.sh`.
+  - `afx-land-order.sh add|list|next|landing|done|stalled` - the written landing order, `registry/land-queue/<repo>.tsv`. A ledger only: landing does not read it. Not the FIFO ticket queue
+    (`afx-land-queue.sh`, refs on origin). Claims already exist (`afx-claim.sh`, used by `afx-start.sh`). Test: `bash scripts/afx-guard/afx-land-order.test.sh`.

@@ -1,0 +1,9 @@
+{
+  "modes": {
+    "blocked-needs-class-and-action": "warn",
+    "preexisting-needs-baseline": "warn",
+    "no-typed-command-for-owner": "warn",
+    "ledger-coverage": "warn"
+  },
+  "note": "off | warn | block. New checks start at warn (logged to ~/.afx/stop-checks.log, never blocks). Promote to block by reviewed PR after a clean stretch. Personal override: ~/.afx/stop-checks.json. Kill switch: AFX_STOP_CHECKS=off. See claude-hooks/afx-stop-checks.mjs."
+}

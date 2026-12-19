@@ -46,6 +46,9 @@ if [ -n "$PARENT" ] && [ -d "$PARENT" ]; then
   done
 fi
 
+# Machine-level stray roots (a second _readiness, HTR-DEV, Downloads\Projects, C:\tmp leftovers, loose files): report only.
+[ -f "$_AFX_FA_DIR/afx-stray-roots.sh" ] && bash "$_AFX_FA_DIR/afx-stray-roots.sh" "${PARENT:+$PARENT/_readiness}" 2>/dev/null
+
 # Git config hygiene: safe.directory / worktree / remote entries pointing at
 # paths that no longer exist, or that are explicitly forbidden (a machine's
 # own "neverWorkIn" list in afx-projects.json, or a known-legacy path like

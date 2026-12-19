@@ -1,0 +1,18 @@
+# afx-runner-lander.allow: paths the runner-side lander may treat as docs-only or SEO-copy only.
+# One shell glob per line, matched against the repo-relative path with `case` (so * also crosses /).
+# A pattern WITHOUT a slash matches ROOT-LEVEL files only (e.g. *.md is root README-style files, not src/x.md).
+# A path must match a line here AND pass the protected list and the mode/charset checks in afx-runner-lander.sh
+# (.github/, hooks, rules, policy, migrations, *.sql, .env*, secret/auth/token names, package.json, lockfiles, requirements*.txt,
+#  skills/ agents/ prompts/, SKILL.md, CMakeLists.txt, constraints.txt, runtime.txt, symlinks, gitlinks, non-100644 modes).
+# Deliberately absent: *.mdx and every code/markup/config extension (.js .ts .sh .html .yml .toml ...).
+# Anything not matched = the whole branch is refused. Change this file only through a reviewed PR.
+docs/*.md
+docs/*.csv
+docs/*.txt
+*.md
+sitemap*.xml
+robots.txt
+seo-copy/*.json
+seo-copy/*.md
+seo-copy/*.txt
+seo-copy/*.csv

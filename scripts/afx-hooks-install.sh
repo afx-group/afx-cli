@@ -46,7 +46,7 @@ mkdir -p "$DEST"
 
 MARKER="# afx-guard portable git hooks"
 INSTALLED=0; SKIPPED=0
-for f in pre-commit pre-push post-checkout post-merge; do
+for f in pre-commit commit-msg pre-push post-checkout post-merge; do
   [ -f "$SRC/$f" ] || continue
   if [ -f "$DEST/$f" ] && ! head -3 "$DEST/$f" 2>/dev/null | grep -qF "$MARKER"; then
     echo "afx-hooks-install: SKIPPED $DEST/$f — exists and is not an afx-guard template (repo-specific hook kept as-is)."
@@ -60,6 +60,8 @@ for f in pre-commit pre-push post-checkout post-merge; do
 done
 
 git -C "$TARGET" config core.hooksPath .githooks
+# R88 (B2): the sprint CSV union merge driver (key = row id, later stamp wins); .gitattributes names it, this registers it for repos that carry the script
+[ -f "$TARGET/scripts/afx-guard/afx-sprint-csv-merge-driver.mjs" ] && git -C "$TARGET" config merge.afx-sprint-csv.driver "node scripts/afx-guard/afx-sprint-csv-merge-driver.mjs %O %A %B" && git -C "$TARGET" config merge.afx-sprint-csv.name "AFX sprint CSV union by row id" && echo "afx-hooks-install: merge.afx-sprint-csv driver registered in $TARGET"
 echo "afx-hooks-install: core.hooksPath = $(git -C "$TARGET" config core.hooksPath) in $TARGET"
 echo "afx-hooks-install: $INSTALLED installed/refreshed, $SKIPPED left alone (pre-existing non-afx-guard hook)."
 [ "$SKIPPED" -gt 0 ] && echo "afx-hooks-install: review the skipped file(s) above — chain into them from the afx-guard template if this repo needs both (see pre-push's git-lfs passthrough for the pattern)."

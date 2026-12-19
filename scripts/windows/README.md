@@ -72,14 +72,18 @@ Windows file's actual content.
   2026-09-26 after a real `ERR_PACKAGE_IMPORT_NOT_DEFINED` failure traced to Windows
   `MAX_PATH`), not machine-wide.
 
-## 4. No Windows Task Scheduler automation
+## 4. Windows Task Scheduler automation
 
-Checked `schtasks /query /fo LIST /v` for anything AFX/claude-related:
-**none found.** Nothing on this machine runs on a schedule outside an active Claude Code
-session. Any "daily digest" / "weekly hub sync" cadence described in this repo's own
-`STANDING_AGENT_ROSTER_OPERATIONS.md` is manual/session-triggered here, not
-cron/Task-Scheduler-driven. Worth knowing before assuming a Linux `cron`-based script
-has a Windows equivalent already running — it doesn't.
+As of 2026-09-27 nothing AFX ran on a schedule on this machine. Since then two tasks exist, each the Task Scheduler
+twin of a Mac launchd job, each exporting `scripts/afx-guard` from hub `origin/main` per run (never a working tree):
+
+| Task | Script | Schedule | What it runs |
+|---|---|---|---|
+| `\AFX\AFX Sweep` | `afx-sweep-task.ps1` (2026-10-20) | every 2 h + logon | `afx-sweep.sh`: guard self-update, fragment audit, 8h preserve, branch census; weekly secret scan over origin branches and archive tags (`afx-secret-scan-refs.sh --scheduled`, opt-in with `secret_scan_refs=1` in machine.conf, no separate task) |
+| `\AFX\AFX Replit Size Keeper` | `afx-size-keeper-task.ps1` (2026-11-03) | daily 09:00 + logon | `afx-replit-size-keeper-timer.sh` with `AFX_POSTURE=live` for this task only: keeps every Replit workspace under the 8 GiB publish image limit with the safe prune verbs, alerts on RED (owner directive 2026-11-03) |
+
+Register with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`; `-Status`, `-RunNow`, `-Unregister`.
+Anything else described as a "daily digest" / "weekly hub sync" cadence is still manual or session-triggered here.
 
 ## 5. One-off audit/sweep output convention (not a maintained tool)
 
@@ -129,6 +133,13 @@ All of "suggested... not yet built" above is now built, in this folder:
   followed by a retry, and a hard STOP (not a further retry) on "corrupted and
   unreadable" so real filesystem corruption is escalated rather than masked.
   This one is native PowerShell on purpose — the failure mode is Windows-only.
+  2026-11-18: a file now counts as safe when its content (blob hash) is anywhere in
+  origin/main or a merged tip, whatever its path (a macOS screenshot name with U+202F
+  became a plain-space name on Windows and was refused). Content not in git is still
+  refused (exit 3). `afx-land.sh --cleanup` now runs this helper itself on Windows when
+  git's own delete fails (the "Result too large" orphan, previously exit 8 with a
+  one-liner for a human); `AFX_LAND_NO_WIN_FALLBACK=1` skips it. Test:
+  `windows/afx-worktree-remove.test.sh`.
 - **`afx-run.ps1`, `afx-preflight.ps1`, `afx-preserve-all.ps1`** — thin
   wrappers over the portable `../afx-run.sh` / `../afx-preflight.sh` /
   `../afx-preserve-all.sh`, run through Git for Windows' `bash.exe` (already a

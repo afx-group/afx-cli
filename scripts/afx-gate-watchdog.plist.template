@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- gate watchdog, every 5 minutes (LANE 2, 2026-10-28). Installed by scripts/afx-guard/afx-gate-watchdog-install.sh with the apply flag (dry run by default):
+       it fills __HOME__ and __GUARD__ (the installed guard copy, ~/.afx/afx-guard), writes ~/Library/LaunchAgents/com.afx.gate-watchdog.plist and loads it. Remove: afx-gate-watchdog-install.sh with the uninstall and apply flags -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.afx.gate-watchdog</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__GUARD__/afx-gate-watchdog.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AFX_MACHINE</key><string>mac</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__HOME__/.afx/logs/gate-watchdog-launchd.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.afx/logs/gate-watchdog-launchd.log</string>
+</dict>
+</plist>

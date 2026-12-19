@@ -1,36 +1,56 @@
-#!/usr/bin/env node
 // afx-local-hint.mjs: two small token-saving hints, installed by afx-install-claude-hooks.sh. Advisory only:
 // it never blocks (always exit 0), never rewrites or shrinks a tool result, and never calls a model.
+// 2026-10-23 (owner): mechanical work goes to HAIKU subagents, NOT local Ollama/Aider models (their output is not good enough yet).
+// The file keeps its old name so the installed hook entries do not change.
 //
-//   UserPromptSubmit  the prompt contains the tag [local] (case-insensitive) -> additional context telling the
-//                     agent to route the mechanical, text-only parts through the local_draft MCP tool or
-//                     `afx-local --task ...`, with the never-local list. Docs: docs/LOCAL_AI_ROUTING.md.
-//   PostToolUse Bash  the result is larger than ~20 KB and looks like tsc/test/build output -> a one-line reminder to
-//                     run the gate through scripts/afx-guard/afx-gate-run.sh (full log to a file, digest on stdout;
-//                     AFX_GATE_VERBOSE=1 for everything, afx-digest.mjs for an existing log) next time.
-//                     It cannot shrink the output that already arrived.
+//   UserPromptSubmit  the prompt contains [local], [mech] or [haiku] (case-insensitive) -> a one-line context hint: route the mechanical
+//                     parts to a haiku subagent (explicit model, file-based brief), with the never-haiku list.
+//   PostToolUse Bash  the result is larger than ~20 KB and looks like tsc/test/build output -> a one-line reminder to run the gate through
+//                     scripts/afx-guard/afx-gate-run.sh (digest on stdout). Shown once per 30 min per session (AFX_STATE_DIR/token-hooks.json).
 //
 // Hook JSON on stdin; additional context as JSON on stdout (same shape as afx-policy-guard.mjs).
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { join as __afxJoin } from "node:path";
+import { existsSync as __afxExists } from "node:fs";
+import { homedir as __afxHomedir } from "node:os";
+// afx_home resolver, inlined on purpose: hooks are installed alone (~/.claude/hooks/afx-guard/), so no sibling import.
+// Same rule as afx-home.sh's fallback: an existing <root>/<group>/<key> wins, else the legacy <root>/<key>.
+function afxHome(key, sub = "", opts = {}) {
+  const env = opts.env || process.env;
+  const root = env.AFX_HOME_ROOT || __afxJoin(opts.home || env.HOME || env.USERPROFILE || __afxHomedir(), ".afx");
+  if (key === "root") return sub ? __afxJoin(root, sub) : root;
+  for (const g of ["state", "logs", "secrets", "guard", "cache", "set-aside"]) {
+    const p = __afxJoin(root, g, key);
+    if (__afxExists(p)) return sub ? __afxJoin(p, sub) : p;
+  }
+  return sub ? __afxJoin(root, key, sub) : __afxJoin(root, key);
+}
 
 export const BIG_BYTES = 20 * 1024;
 
-export const LOCAL_TAG = /\[local\]/i;
+export const LOCAL_TAG = /\[(local|mech|haiku)\]/i;
 
 export const PROMPT_HINT =
-  "AFX [local] tag: route the MECHANICAL, text-only parts of this task through the local model instead of spending Claude tokens: " +
-  "use the `local_draft` MCP tool (task = commit | notes | summarize | failures | classify | strings; model fast|mid|default; text <= 60 KB) " +
-  "or `timeout 120 ~/.afx/bin/afx-local --task <task> -m fast < file`. Output is an UNTRUSTED DRAFT labelled " +
-  "'[local-model draft from <model>: unverified, not evidence]': read and verify it yourself before using it. " +
-  "NEVER route locally: gate verdicts or any pass/fail claim, auth/payments/security/PII, migration SQL or prod DB work, release claims or " +
-  "ledger rows, checking another agent's work, secrets (afx-local refuses them, exit 3), or anything that needs ambiguous judgement. " +
-  "If afx-local or Ollama is unavailable, do the step yourself. Details: docs/LOCAL_AI_ROUTING.md.";
+  "AFX mechanical work (renames, copy, docs, test pins, lint, summaries): give it to a haiku subagent (model: haiku, brief in a file, report <= 25 lines); " +
+  "no local Ollama/Aider drafts. Never haiku for auth/payments/security, migrations, gate or release verdicts, or checking other agents' work. Verify its diff once.";
 
-export const OUTPUT_HINT =
-  "AFX token hint: that Bash result was large tsc/test/build output. Next time run the gate through " +
-  "scripts/afx-guard/afx-gate-run.sh <REPO> <label> -- <cmd> (full log goes to .gate-logs/, stdout is the literal exit code, log path, line count and a digest; " +
-  "AFX_GATE_VERBOSE=1 prints everything) or pipe an existing log through `node scripts/afx-guard/afx-digest.mjs`. This cannot shrink the output already shown.";
+export const OUTPUT_HINT = "AFX: large gate output. Next time run it via scripts/afx-guard/afx-gate-run.sh <REPO> <label> -- <cmd> (digest only).";
+
+const INTERVAL_S = Number(process.env.AFX_REMIND_INTERVAL_S) > 0 ? Number(process.env.AFX_REMIND_INTERVAL_S) : 1800;
+const STATE = () => join(process.env.AFX_STATE_DIR || join(afxHome("state")), "token-hooks.json");
+/** true when this hint was not shown in this session within the interval; records the show (fail open). */
+function dueOnce(sid, key, nowS = Date.now() / 1000) {
+  let st = {}; try { st = JSON.parse(readFileSync(STATE(), "utf8")) || {}; } catch {}
+  const e = (st[sid] ||= { ts: nowS, shown: {} }); e.shown ||= {};
+  if (e.shown[key] != null && nowS - e.shown[key] < INTERVAL_S) return false;
+  e.shown[key] = nowS; e.ts = nowS;
+  for (const k of Object.keys(st)) if (nowS - (st[k].ts || 0) > 7 * 86400) delete st[k];
+  try { const f = STATE(); mkdirSync(join(f, ".."), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(st) + "\n"); renameSync(tmp, f); } catch {}
+  return true;
+}
 
 const LOOKS_LIKE_GATE_OUTPUT = [
   /error TS\d{4}/,
@@ -68,12 +88,13 @@ export function hintFor(input) {
     const text = responseText(input.tool_response);
     if (Buffer.byteLength(text, "utf8") <= BIG_BYTES) return null;
     if (!LOOKS_LIKE_GATE_OUTPUT.some((re) => re.test(text))) return null;
+    if (!dueOnce(String(input.session_id || "nosession"), "gate-output")) return null;
     return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: OUTPUT_HINT } };
   }
   return null;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   try {
     const out = hintFor(JSON.parse(readFileSync(0, "utf8") || "{}"));
     if (out) process.stdout.write(JSON.stringify(out));

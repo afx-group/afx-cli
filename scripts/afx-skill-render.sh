@@ -8,7 +8,7 @@
 # Pattern follows afx-agent-rules-sync.sh (--write/--check/--list, exit 0 ok / 1 drift / 2 usage, bash 3.2 + BSD userland).
 # Canonical source for every skill: .claude/skills/<skill>/ (Claude Code reads it; it is the maintained copy).
 #   afx-ai-toolkit -> .cursor/skills/afx-ai-toolkit, .agents/skills/afx-ai-toolkit
-#   afx-playbook   -> no other repo copy (the user-level ~/.claude/skills copy is outside the repo: reported, never changed)
+#   afx-playbook   -> no other repo copy (the user-level ~/.claude/skills copy is outside the repo: reported here, synced by afx-skills-sync.sh from the hourly guard refresh)
 # Edit only the canonical copy, then run --write and commit. Never deletes and never runs git: a file that exists in a
 # target but not in the source is reported as EXTRA (remove it by hand with git rm) and counts as drift.
 # The user-level copy diff is informational only and never affects the exit code (AFX_SKILL_USER_DIR overrides ~/.claude/skills).
@@ -58,7 +58,7 @@ for s in $SKILLS; do
     fi
   done
   if [ -f "$USER_DIR/$s/SKILL.md" ] && ! cmp -s "$USER_DIR/$s/SKILL.md" "$src/SKILL.md"; then
-    echo "INFO  user-level $USER_DIR/$s/SKILL.md differs from $SRC_ROOT/$s/SKILL.md (not managed here)"
+    echo "INFO  user-level $USER_DIR/$s/SKILL.md differs from $SRC_ROOT/$s/SKILL.md (not managed here; afx-skills-sync.sh --apply syncs it)"
   fi
 done
 echo "skill-render: $DRIFT drifted or extra file(s) across $N rendered file(s) in $REPO"

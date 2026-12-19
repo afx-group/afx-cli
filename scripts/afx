@@ -14,6 +14,10 @@
 #   afx fleet [--json]          this device + the fleet + MCPs      (afx-fleet.mjs; AFX Desktop reads --json)
 #   afx gate <venture> <branch> '<cmds>'   run gates on that venture's Replit VM, not this machine (afx-remote-gate.sh)
 #   afx land [opts]             land the current worktree's branch  (afx-land.sh)
+#   afx capacity [--json]       this device's live capacity guardrails: gate slots, safe agents, pressure (afx-capacity-guardrails.mjs)
+#   afx capacity locks [--json]  every lock with its holders (pid, label, age, stale) and waiters (queue depth, label, wait time)
+#   afx capacity list [--json]  the registry of every capacity guardrail (registry/capacity-guardrails.json): class, value, what it protects
+#   afx capacity check          exit 1 on an unregistered fixed cap or a stale registry entry
 #   afx propagate rules [--apply]   push the shared rules block to every live repo: one command, a 2-line answer (afx-propagate.sh)
 #   afx init [--org O] [--hub-repo O/R] [--root DIR] [--write]   make this install yours: prints ~/.afx/afx.config.json
 #                               (dry run); --write saves it. Without it AFX's own defaults apply. Schema: afx.config.schema.json
@@ -31,6 +35,18 @@
 #   afx install [afx-bootstrap.sh args]   install/update this machine's AFX tooling (re-runs afx-bootstrap.sh; idempotent)
 #   afx desktop                 launch the AFX Desktop app (macOS: /Applications/AFX Desktop.app, override with AFX_DESKTOP_APP; elsewhere: build it, tools/afx-desktop)
 #   afx term [path]             open a new terminal window at a path (default: here); macOS only today
+#   afx toolkit [--json]        the AFX Standards Toolkit module map: 7 modules, every part internal or licensable (afx-toolkit.mjs; AFX Desktop reads --json)
+#   afx fleet|portfolio|workflow|guard|agents|kb|kit   the toolkit modules; each takes `parts` to list what the module holds. Old command names are aliases:
+#   afx portfolio [list|init|doctor|project|where|gates]   projects and setup (list, init --project, doctor, project, where)
+#   afx workflow land|finish|ship|sync|migrate|retire   = afx land | afx-finish | afx-ship-ios | afx-sync | afx-remote-ops | afx-branch-retire
+#   afx guard check|install|capacity|rules   guard hooks, capacity guardrails (afx capacity is an alias, afx-capacity-guardrails.mjs) and the rules files (afx rules is an alias)
+#   afx agents [status|check|board|roster|session-name]   agent status, roster, board and session names
+#   afx kb [lookup <error> | ...]   known-issues KB (afx-kb.sh)
+#   afx kit [vendor|drift|propagate]   afx-template kits and their drift
+#   afx heartbeat [--write|--dry-run|--no-post]   this machine's heartbeat (R84 a): writes heartbeat.json, raises or clears alerts (afx-heartbeat.sh)
+#   afx recover [--json|preserve [--apply]]   crash and interruption recovery (R84 b2): read-only --json, preserve is a dry run unless --apply (afx-recover.sh)
+#   afx owner [args]            owner actions list (afx-owner-actions.sh); prints "not installed" and exits 3 when this build lacks it
+#   afx sprint start|done|land|set|status|report|flush|sync|row|md|view|lint|migrate|machine|reminders|sweep   the sprint tools (R88: afx-sprint.sh stamps start and merge; status lists stale rows)
 #   afx help
 #
 # On a Replit repl or a VM with no afx-projects.json, `afx <key>` / `afx start` starts Claude in $HOME with
@@ -47,10 +63,16 @@ REGFILE=$(afx_config_get registryFile); REGFILE="${REGFILE/#\~/$HOME}"
 MACROOT=$(afx_config_get clonesRootMac); MACROOT="${MACROOT/#\~/$HOME}"
 PROJROOT=$(dirname "$(dirname "$MACROOT")")   # two levels above the clones root
 
+# route <cmd...>: run it (exec), or with AFX_ROUTE_ONLY=1 print what would run and exit 0 (the alias test compares old and new names).
+route() { if [ "${AFX_ROUTE_ONLY:-}" = 1 ]; then local a o=""; for a in "$@"; do o="$o ${a/#$G/\$G}"; done; echo "${o# }"; exit 0; fi; exec "$@"; }
+parts() { route node "$G/afx-toolkit.mjs" --module "$1"; }
+
 repl() { [ -n "${REPL_ID:-}" ] || { [ -d "$HOME/workspace/.git" ] && [ ! -d "$HOME/Projects" ] && [ ! -d "$PROJROOT" ]; }; }
 # The registry is afx-projects.json; the pre-0.1.3 name is still read so existing installs keep working.
 reg_in() { local n; for n in afx-projects.json allforx-projects.json; do [ -f "$1/$n" ] && { echo "$1/$n"; return 0; }; done; return 1; }
-have_registry() { [ -n "${AFX_PROJECTS_JSON:-}" ] || reg_in "$G" >/dev/null || reg_in "$HOME" >/dev/null || [ -f "$REGFILE" ]; }
+# The registry lives in the AllForX root (afx_registry_path, afx-hub-path.sh); the places below stay as fallbacks.
+ROOTREG=""; [ -f "$G/afx-hub-path.sh" ] && { ROOTREG="$(. "$G/afx-hub-path.sh"; afx_registry_path)" || ROOTREG=""; }
+have_registry() { [ -n "${AFX_PROJECTS_JSON:-}" ] || [ -n "$ROOTREG" ] || reg_in "$G" >/dev/null || reg_in "$HOME" >/dev/null || [ -f "$REGFILE" ]; }
 
 repl_launch() {
   local w="$HOME/workspace"
@@ -71,7 +93,9 @@ launch() {
     local args=(); for a in "$@"; do case "$a" in --list) args+=(-List) ;; --at-project) args+=(-AtProject) ;; --no-claude) args+=(-NoClaude) ;; --no-fetch) args+=(-NoFetch) ;; --here) args+=(-Here) ;; --model=*) args+=(-Model "${a#--model=}") ;; *) args+=("$a") ;; esac; done
     exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps" 2>/dev/null || echo "$ps")" "${args[@]}"
   fi
-  if [ -n "${AFX_PROJECTS_JSON:-}" ] || reg_in "$G" >/dev/null || reg_in "$HOME" >/dev/null; then :
+  if [ -n "${AFX_PROJECTS_JSON:-}" ]; then :
+  elif [ -n "$ROOTREG" ]; then export AFX_PROJECTS_JSON="$ROOTREG"
+  elif reg_in "$G" >/dev/null || reg_in "$HOME" >/dev/null; then :
   elif [ -f "$REGFILE" ]; then export AFX_PROJECTS_JSON="$REGFILE"; fi
   exec bash "$G/afx-terminal-agent-launcher.sh" "$@"
 }
@@ -101,7 +125,7 @@ summary() {
 # Numbered menu so nothing has to be memorized. Projects come from this machine's afx-projects.json (none on a
 # repl: the repl's own ~/workspace is offered instead). AFX_MENU_DRYRUN=1 prints the choice instead of running it.
 registry_file() {
-  local f; for f in "${AFX_PROJECTS_JSON:-}" "$(reg_in "$G")" "$(reg_in "$HOME")" "$REGFILE"; do
+  local f; for f in "${AFX_PROJECTS_JSON:-}" "$ROOTREG" "$(reg_in "$G")" "$(reg_in "$HOME")" "$REGFILE"; do
     [ -n "$f" ] && [ -f "$f" ] && { echo "$f"; return; }; done
 }
 menu() {
@@ -114,7 +138,7 @@ menu() {
   echo "Start a session:"
   for i in "${!keys[@]}"; do printf '  %2d  %s\n' $((i+1)) "${names[$i]}"; done
   [ ${#keys[@]} -eq 0 ] && echo "   w  this repl/VM's ~/workspace"
-  echo "   r  root session (no focus project)    f  fleet    h  where am I    q  quit"
+  echo "   r  root session (no focus project)    f  fleet    c  capacity    h  where am I    q  quit"
   echo "   i  install/update AFX tooling    d  launch AFX Desktop    t  terminal here"
   printf 'choice: '; read -r choice || choice=q
   local args=()
@@ -122,6 +146,7 @@ menu() {
     q|Q|"") return 0 ;;
     r|R) args=(root) ;;
     f|F) exec node "$G/afx-fleet.mjs" ;;
+    c|C) exec node "$G/afx-capacity-guardrails.mjs" ;;
     h|H) exec bash "$G/afx-where-am-i.sh" "$PWD" ;;
     w|W) args=(start) ;;
     i|I) [ "${AFX_MENU_DRYRUN:-0}" = 1 ] && { echo "afx: would run: afx install"; return 0; }; bash "$G/afx-bootstrap.sh"; return $? ;;
@@ -145,22 +170,24 @@ pro_gate() {
 pro_run() {
   local f="$1"; shift
   [ -f "$G/$f" ] || { echo "afx: '$1' is part of AFX CLI Pro and is not in this build." >&2; exit 2; }
-  shift; pro_gate; exec bash "$G/$f" "$@"
+  shift; pro_gate; route bash "$G/$f" "$@"
 }
 
 # `afx init` makes the machine config; `afx init --project` makes the project's afx.config.json (args with spaces survive).
 init_cmd() {
   local a args=() project=0
   for a in "$@"; do if [ "$a" = "--project" ]; then project=1; else args+=("$a"); fi; done
-  if [ "$project" = 1 ]; then exec node "$G/afx-project.mjs" init ${args[@]+"${args[@]}"}; fi
-  exec node "$G/afx-config.mjs" init ${args[@]+"${args[@]}"}
+  if [ "$project" = 1 ]; then route node "$G/afx-project.mjs" init ${args[@]+"${args[@]}"}; fi
+  route node "$G/afx-config.mjs" init ${args[@]+"${args[@]}"}
 }
 
 # Rules lines for the briefing: this project's afx.config.json when there is one, else the tenant's rules file (the private
 # AFX preset ships agent-rules/brief-rules.afx.txt), else the neutral default.
 _brief_rules() {
   local f
-  if node "$G/afx-project.mjs" brief-rules --dir "$PWD" 2>/dev/null; then return 0; fi
+  # Print the project's rules only when a project config was found (exit 0); on exit 3 (no config) it still prints generic
+  # defaults (npm, .worktrees/), which used to be echoed AND followed by the AFX preset: two contradictory rule sets (2026-11-13).
+  local pr; if pr=$(node "$G/afx-project.mjs" brief-rules --dir "$PWD" 2>/dev/null); then printf '%s\n' "$pr"; return 0; fi
   f="$G/agent-rules/brief-rules.afx.txt"; [ -z "${AFX_NO_PRESET:-}" ] && [ -f "$f" ] && { cat "$f"; return 0; }
   cat "$G/agent-rules/brief-rules.default.txt" 2>/dev/null
 }
@@ -174,6 +201,11 @@ brief() {
   echo "## This device and the fleet"
   node "$G/afx-fleet.mjs" | sed -n '1,4p'
   echo
+  if [ -f "$G/afx-session-name.mjs" ]; then
+    echo "## Session name"
+    node "$G/afx-session-name.mjs" brief 2>/dev/null | head -4
+    echo
+  fi
   echo "## Where you are"
   bash "$G/afx-where-am-i.sh" "$PWD" 2>&1 | head -3
   top=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)
@@ -183,11 +215,23 @@ brief() {
     [ -n "$rules" ] && echo "read first:$rules (same rules, one per tool)"
   fi
   echo
+  if command -v node >/dev/null 2>&1 && [ -f "$G/afx-sprint-reminders.mjs" ]; then
+    _rem=$(node "$G/afx-sprint-reminders.mjs" --machine "${AFX_MACHINE_ID:-}" --max 3 2>/dev/null || true)
+    [ -n "$_rem" ] && { echo "## Open sprint items (owner reminders)"; echo "$_rem"; echo; }
+  fi
+  if [ -f "$G/afx-sprint.mjs" ] && command -v node >/dev/null 2>&1 && [ "${AFX_BRIEF_SPRINT:-1}" = 1 ]; then
+    _sp=$(node "$G/afx-sprint.mjs" status --stale 2h --cache 10m 2>/dev/null | head -14 || true)
+    [ -n "$_sp" ] && { echo "## Sprint health (afx-sprint.sh status; R88)"; echo "$_sp"; echo; }
+  fi
+  if [ -f "$G/afx-owner-actions.sh" ]; then
+    _oa=$(bash "$G/afx-owner-actions.sh" count 2>/dev/null || true)
+    [ -n "$_oa" ] && { echo "## Owner actions"; echo "$_oa"; echo; }
+  fi
   echo "## Rules every agent follows"
   _brief_rules
   echo
   echo "## Commands"
-  echo "afx (menu) | afx list | afx <key> | afx where | afx fleet [--json] | afx gate | afx land | afx init | afx doctor | afx rules check | afx license | afx install | afx desktop | afx term | afx help"
+  echo "afx (menu) | afx list | afx <key> | afx where | afx fleet [--json] | afx toolkit [--json] | afx portfolio | afx workflow | afx guard | afx agents | afx kb | afx kit | afx capacity | afx heartbeat | afx recover | afx owner | afx sprint | afx gate | afx land | afx init | afx doctor | afx rules check | afx license | afx install | afx desktop | afx term | afx help"
   _qd=$(afx_config_get quickstartDoc)
   if [ -n "$_qd" ]; then echo "Full guide: $_qd"; fi
 }
@@ -197,40 +241,103 @@ case "$cmd" in
   "") if [ -t 0 ] && [ -t 1 ]; then menu; else summary; fi ;;
   menu) menu ;;
   brief|context) brief ;;
-  help|-h|--help) sed -n '2,38p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  help|-h|--help) sed -n '2,/^# On a Replit/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
   list|-List|--list) launch --list ;;
   start) launch "$@" ;;
-  where) exec bash "$G/afx-where-am-i.sh" "${1:-$PWD}" ;;
-  fleet) exec node "$G/afx-fleet.mjs" "$@" ;;
+  where) route bash "$G/afx-where-am-i.sh" "${1:-$PWD}" ;;
+  fleet) case "${1:-}" in parts) parts fleet ;; *) route node "$G/afx-fleet.mjs" "$@" ;; esac ;;
+  toolkit) route node "$G/afx-toolkit.mjs" "$@" ;;
+  portfolio) sub="${1:-parts}"; [ $# -gt 0 ] && shift
+             case "$sub" in
+               parts) parts portfolio ;;
+               list) launch --list ;;
+               init) init_cmd --project "$@" ;;
+               doctor) route node "$G/afx-project.mjs" doctor "$@" ;;
+               project|get|dump|brief-rules) [ "$sub" = project ] || set -- "$sub" "$@"; route node "$G/afx-project.mjs" "$@" ;;
+               where) route bash "$G/afx-where-am-i.sh" "${1:-$PWD}" ;;
+               gates) route bash -c 'grep -v "^#" "$0" | cut -d"|" -f1,2' "$G/main-gates.txt" ;;
+               *) echo "usage: afx portfolio [parts|list|init|doctor|project|where|gates]" >&2; exit 2 ;;
+             esac ;;
+  workflow) sub="${1:-parts}"; [ $# -gt 0 ] && shift
+            case "$sub" in
+              parts) parts workflows ;;
+              land) route bash "$G/afx-land.sh" "$@" ;;
+              finish) route bash "$G/afx-finish.sh" "$@" ;;
+              ship) route bash "$G/afx-ship-ios.sh" "$@" ;;
+              sync) route bash "$G/afx-sync.sh" "$@" ;;
+              migrate) route bash "$G/afx-remote-ops.sh" "$@" ;;
+              retire) route bash "$G/afx-branch-retire.sh" "$@" ;;
+              *) echo "usage: afx workflow parts|land|finish|ship|sync|migrate|retire" >&2; exit 2 ;;
+            esac ;;
+  agents) sub="${1:-parts}"; [ $# -gt 0 ] && shift
+          case "$sub" in
+            parts) parts agents ;;
+            status) route bash "$G/afx-agent-status.sh" "$@" ;;
+            check) route bash "$G/afx-agents-check.sh" "$@" ;;
+            board) route bash "$G/afx-board.sh" "$@" ;;
+            roster) route bash "$G/afx-agent-roster-lint.sh" "$@" ;;
+            session-name) route node "$G/afx-session-name.mjs" "$@" ;;
+            *) echo "usage: afx agents parts|status|check|board|roster|session-name" >&2; exit 2 ;;
+          esac ;;
+  kb) case "${1:-}" in parts) parts knowledge ;; *) route bash "$G/afx-kb.sh" "$@" ;; esac ;;
+  kit) sub="${1:-parts}"; [ $# -gt 0 ] && shift
+       case "$sub" in
+         parts) parts kits ;;
+         vendor) route bash "$G/afx-vendor.sh" "$@" ;;
+         drift) route bash "$G/afx-template-drift.sh" "$@" ;;
+         propagate) route bash "$G/afx-propagate.sh" "$@" ;;
+         *) echo "usage: afx kit parts|vendor|drift|propagate" >&2; exit 2 ;;
+       esac ;;
   init) init_cmd "$@" ;;
-  doctor) exec node "$G/afx-project.mjs" doctor "$@" ;;
-  project) exec node "$G/afx-project.mjs" "$@" ;;
+  doctor) route node "$G/afx-project.mjs" doctor "$@" ;;
+  project) route node "$G/afx-project.mjs" "$@" ;;
   gate) [ -f "$G/afx-remote-gate.sh" ] || { echo "afx: 'afx gate' (builds and tests on cloud VMs) is part of AFX CLI Pro and is not in this build." >&2; exit 2; }
-        pro_gate; exec bash "$G/afx-remote-gate.sh" "$@" ;;
+        pro_gate; route bash "$G/afx-remote-gate.sh" "$@" ;;
   design-preflight) pro_run afx-design-preflight.sh "afx design-preflight" "$@" ;;
   status) pro_run afx-status-collect.sh "afx status" "$@" ;;
   ship-queue) pro_run afx-ship-queue.sh "afx ship-queue" "$@" ;;
-  license) exec node "$G/afx-entitlement.mjs" "$@" ;;
-  rules) case "${1:-}" in render|sync) pro_gate ;; esac; exec node "$G/afx-pack.mjs" "$@" ;;
+  license) route node "$G/afx-entitlement.mjs" "$@" ;;
+  rules) case "${1:-}" in render|sync) pro_gate ;; esac; route node "$G/afx-pack.mjs" "$@" ;;
   guard) case "${1:-}" in
-           check) exec bash "$G/afx-install-claude-hooks.sh" --check ;;
-           install) exec bash "$G/afx-install-claude-hooks.sh" ;;
-           *) echo "usage: afx guard check | install   (check changes nothing; exit 0 = installed and identical to this checkout)" >&2; exit 2 ;;
+           check) route bash "$G/afx-install-claude-hooks.sh" --check ;;
+           install) route bash "$G/afx-install-claude-hooks.sh" ;;
+           parts) parts guardrails ;;
+           capacity) shift; route node "$G/afx-capacity-guardrails.mjs" "$@" ;;
+           rules) shift; case "${1:-}" in render|sync) pro_gate ;; esac; route node "$G/afx-pack.mjs" "$@" ;;
+           *) echo "usage: afx guard check | install | capacity | rules | parts   (check changes nothing; exit 0 = installed and identical to this checkout)" >&2; exit 2 ;;
          esac ;;
   mcp) M="${AFX_MCP_DIR:-$G/../../lib/afx-mcp-server}"
        if [ ! -f "$M/src/run.mjs" ] && [ ! -f "$G/mcp/run.mjs" ]; then
          # No local server in this build: the hosted endpoint is the customer route.
-         [ "${1:-}" = "--print-config" ] && exec node "$G/afx-entitlement.mjs" mcp-config
+         [ "${1:-}" = "--print-config" ] && route node "$G/afx-entitlement.mjs" mcp-config
          echo "afx: no local MCP server in this build. Use the hosted one: afx mcp --print-config (needs a licence or AFX_API_BASE_URL). Or set AFX_MCP_DIR." >&2; exit 2
        fi
        [ -f "$M/src/run.mjs" ] || M="$G/mcp"; RUN="$M/src/run.mjs"; [ -f "$RUN" ] || RUN="$M/run.mjs"
        if [ "${1:-}" = "--print-config" ]; then
          printf '{\n  "mcpServers": {\n    "afx": {\n      "command": "node",\n      "args": ["%s"],\n      "env": { "AFX_MCP_EDITION": "external" }\n    }\n  }\n}\n' "$(cd "$(dirname "$RUN")" && pwd)/$(basename "$RUN")"; exit 0
        fi
-       AFX_MCP_EDITION=external exec node "$RUN" "$@" ;;
-  land) exec bash "$G/afx-land.sh" "$@" ;;
-  propagate) exec bash "$G/afx-propagate.sh" "$@" ;;
-  install|update) exec bash "$G/afx-bootstrap.sh" "$@" ;;
+       AFX_MCP_EDITION=external route node "$RUN" "$@" ;;
+  heartbeat) route bash "$G/afx-heartbeat.sh" "$@" ;;
+  recover) route bash "$G/afx-recover.sh" "$@" ;;
+  owner) [ -f "$G/afx-owner-actions.sh" ] || { echo "afx owner: not installed (afx-owner-actions.sh is not in this build)" >&2; exit 3; }
+         route bash "$G/afx-owner-actions.sh" "$@" ;;
+  sprint) sub="${1:-}"; [ $# -gt 0 ] && shift
+          case "$sub" in
+            start|done|land|set|status|report|flush|apply|port-rows|queue) route bash "$G/afx-sprint.sh" "$sub" "$@" ;;
+            sync) echo "afx sprint sync: retired (R85): every repo keeps its own <KEY>_MASTER_SPRINT.csv; nothing to sync" >&2; exit 0 ;;
+            row) route node "$G/afx-sprint-row.mjs" "$@" ;;
+            md|view) route node "$G/afx-sprint-view.mjs" "$@" ;;
+            lint) route node "$G/afx-sprint-lint.mjs" "$@" ;;
+            migrate) route node "$G/afx-sprint-migrate.mjs" "$@" ;;
+            machine) route node "$G/afx-sprint-machine.mjs" "$@" ;;
+            reminders) route node "$G/afx-sprint-reminders.mjs" "$@" ;;
+            sweep) route node "$G/afx-sprint-sweep.mjs" "$@" ;;
+            *) echo "usage: afx sprint start|done|land|set|status|report|flush|sync|row|md|view|lint|migrate|machine|reminders|sweep" >&2; exit 2 ;;
+          esac ;;
+  land) route bash "$G/afx-land.sh" "$@" ;;
+  capacity) route node "$G/afx-capacity-guardrails.mjs" "$@" ;;
+  propagate) route bash "$G/afx-propagate.sh" "$@" ;;
+  install|update) route bash "$G/afx-bootstrap.sh" "$@" ;;
   desktop) desktop_launch; exit $? ;;
   term|terminal) term_here "${1:-$PWD}"; exit $? ;;
   -*) echo "afx: unknown option $cmd (afx help)" >&2; exit 2 ;;

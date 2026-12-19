@@ -32,7 +32,8 @@ MEM_SUMMARY="$(afx_platform_mem_summary 2>/dev/null)"
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 if [ "$JSON" = 1 ]; then
-  esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+  # JSON strings may not hold raw control characters: Linux memory summaries carry tabs and newlines (2026-12-02, fleet test red on Replit).
+  esc() { printf '%s' "$1" | tr '\t\r\n' '   ' | tr -d '\000-\010\013\014\016-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
   printf '{"ts":"%s","os":"%s","load1":%s,"ncpu":%s,"diskFreeGb":%s,"swapUsedGb":%s,"memSummary":"%s"}\n' \
     "$NOW" "$OS" "$LOAD1" "$NCPU" "$DISK_FREE_GB" "${SWAP_USED_GB:-null}" "$(esc "$MEM_SUMMARY")"
 else

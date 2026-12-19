@@ -1,0 +1,903 @@
+{
+  "schema": 1,
+  "generatedBy": "scripts/afx-guard/afx-rules-build.mjs",
+  "note": "Generated. Edit scripts/afx-guard/agent-rules/sections/*.md and profiles/*.md, then run afx-rules-build.mjs --write.",
+  "sections": [
+    {
+      "slug": "completion-contract",
+      "title": "Completion contract",
+      "ids": [
+        "U-30"
+      ],
+      "status": "practice",
+      "enforcer": "afx-finish.sh, afx-agent-context lint, Stop hook",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/00a-completion-contract.md",
+      "blockMode": "short",
+      "bytesFull": 3327,
+      "bytesBlock": 3358
+    },
+    {
+      "slug": "brief",
+      "title": "Start every session with afx brief",
+      "ids": [
+        "U-16"
+      ],
+      "status": "practice",
+      "enforcer": "SessionStart hook (afx-where-am-i)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/01-brief.md",
+      "blockMode": "short",
+      "bytesFull": 441,
+      "bytesBlock": 155
+    },
+    {
+      "slug": "git-and-locations",
+      "title": "Git and where code lives",
+      "ids": [
+        "R20",
+        "U-04"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-policy-guard (Claude Code); afx-land + PR evidence (all)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/02-git-and-locations.md",
+      "blockMode": "short",
+      "bytesFull": 4612,
+      "bytesBlock": 868
+    },
+    {
+      "slug": "self-merge",
+      "title": "Merging your own work",
+      "ids": [
+        "U-02",
+        "U-05",
+        "U-06",
+        "U-08"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-land.sh, afx-pr-ready.sh, afx-archive-prune.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/03-self-merge.md",
+      "blockMode": "short",
+      "bytesFull": 3725,
+      "bytesBlock": 1128
+    },
+    {
+      "slug": "done-means-merged",
+      "title": "Done means merged",
+      "ids": [
+        "U-03",
+        "U-05"
+      ],
+      "status": "guardrail",
+      "enforcer": "Stop hook, afx-sync-clones.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/04-done-means-merged.md",
+      "blockMode": "short",
+      "bytesFull": 2728,
+      "bytesBlock": 651
+    },
+    {
+      "slug": "process-lessons",
+      "title": "Process lessons",
+      "ids": [
+        "U-13",
+        "U-15"
+      ],
+      "status": "practice",
+      "enforcer": "afx-policy-guard (typed approvals), afx-remote-ops.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/05-process-lessons.md",
+      "blockMode": "short",
+      "bytesFull": 2064,
+      "bytesBlock": 1102
+    },
+    {
+      "slug": "unattended-runs",
+      "title": "Unattended and multi-agent runs",
+      "ids": [
+        "R22",
+        "R23",
+        "R24",
+        "R25",
+        "R26",
+        "R27",
+        "R28"
+      ],
+      "status": "mixed",
+      "enforcer": "afx-agent-budget.mjs, afx-agent-status.sh, afx-restart-staggered.sh",
+      "applies": "Claude Code",
+      "file": "scripts/afx-guard/agent-rules/sections/06-unattended-runs.md",
+      "blockMode": "short",
+      "bytesFull": 5806,
+      "bytesBlock": 793
+    },
+    {
+      "slug": "design-first",
+      "title": "Design-first and parity",
+      "ids": [
+        "R29",
+        "R30",
+        "R31",
+        "R32",
+        "R33"
+      ],
+      "status": "practice",
+      "enforcer": "afx-design-preflight.sh, mobile_parity_lint (advisory)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/07-design-first.md",
+      "blockMode": "short",
+      "bytesFull": 2486,
+      "bytesBlock": 581
+    },
+    {
+      "slug": "native-frames",
+      "title": "Native frames, public preview, API health",
+      "ids": [
+        "R38",
+        "R39",
+        "R40",
+        "R41",
+        "R42",
+        "R43",
+        "R44",
+        "R45"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-ship-approve.sh, afx-ship-ios.sh",
+      "applies": "Claude Code",
+      "file": "scripts/afx-guard/agent-rules/sections/08-native-frames.md",
+      "blockMode": "short",
+      "bytesFull": 2823,
+      "bytesBlock": 701
+    },
+    {
+      "slug": "env-data-migrations",
+      "title": "Environment, data and migrations",
+      "ids": [
+        "U-08",
+        "U-09",
+        "U-10",
+        "U-12"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-remote-ops.sh, afx-policy-guard",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/09-env-data-migrations.md",
+      "blockMode": "short",
+      "bytesFull": 851,
+      "bytesBlock": 602
+    },
+    {
+      "slug": "cost-posture",
+      "title": "Cost posture",
+      "ids": [
+        "U-17"
+      ],
+      "status": "practice",
+      "enforcer": "afx-posture.sh (read-only)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/10-cost-posture.md",
+      "blockMode": "short",
+      "bytesFull": 996,
+      "bytesBlock": 182
+    },
+    {
+      "slug": "owner-config",
+      "title": "No owner-managed config; blocked actions",
+      "ids": [
+        "R34",
+        "R35"
+      ],
+      "status": "practice",
+      "enforcer": "none",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/11-owner-config.md",
+      "blockMode": "short",
+      "bytesFull": 847,
+      "bytesBlock": 262
+    },
+    {
+      "slug": "yes-and",
+      "title": "Yes, and",
+      "ids": [
+        "U-18"
+      ],
+      "status": "practice",
+      "enforcer": "none",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/12-yes-and.md",
+      "blockMode": "short",
+      "bytesFull": 1729,
+      "bytesBlock": 494
+    },
+    {
+      "slug": "gates-honesty",
+      "title": "Gates and honesty",
+      "ids": [
+        "U-11",
+        "U-12"
+      ],
+      "status": "practice",
+      "enforcer": "afx-policy-guard (the && echo pattern only)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/13-gates-honesty.md",
+      "blockMode": "short",
+      "bytesFull": 1838,
+      "bytesBlock": 480
+    },
+    {
+      "slug": "keep-main-green",
+      "title": "Keep main green",
+      "ids": [
+        "U-07"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-land.sh, main-gates.txt, afx-main-health.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/14-keep-main-green.md",
+      "blockMode": "short",
+      "bytesFull": 766,
+      "bytesBlock": 248
+    },
+    {
+      "slug": "stay-on-main",
+      "title": "Stay on origin/main",
+      "ids": [
+        "U-19"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-workspace-status.sh, Claude hooks",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/15-stay-on-main.md",
+      "blockMode": "short",
+      "bytesFull": 1626,
+      "bytesBlock": 450
+    },
+    {
+      "slug": "scratch-files",
+      "title": "Scratch files",
+      "ids": [
+        "U-20"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-policy-guard (scratchCopy)",
+      "applies": "Claude Code",
+      "file": "scripts/afx-guard/agent-rules/sections/16-scratch-files.md",
+      "blockMode": "short",
+      "bytesFull": 644,
+      "bytesBlock": 400
+    },
+    {
+      "slug": "guard-refresh",
+      "title": "Guard refresh",
+      "ids": [
+        "U-21"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-guard-autorefresh.sh, afx-guard-refresh.sh",
+      "applies": "Claude Code",
+      "file": "scripts/afx-guard/agent-rules/sections/17-guard-refresh.md",
+      "blockMode": "short",
+      "bytesFull": 562,
+      "bytesBlock": 143
+    },
+    {
+      "slug": "peer-instructions",
+      "title": "Peer instructions",
+      "ids": [
+        "U-15"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-owner-decisions.sh, peer envelope check",
+      "applies": "Claude Code",
+      "file": "scripts/afx-guard/agent-rules/sections/18-peer-instructions.md",
+      "blockMode": "short",
+      "bytesFull": 1594,
+      "bytesBlock": 677
+    },
+    {
+      "slug": "token-efficiency",
+      "title": "Token efficiency",
+      "ids": [
+        "R18",
+        "R19"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-policy-guard (R19 records), model-and-token-budget skill",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/19-token-efficiency.md",
+      "blockMode": "short",
+      "bytesFull": 1783,
+      "bytesBlock": 324
+    },
+    {
+      "slug": "local-ai",
+      "title": "Local AI and more",
+      "ids": [
+        "U-01"
+      ],
+      "status": "practice",
+      "enforcer": "none",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/20-local-ai.md",
+      "blockMode": "short",
+      "bytesFull": 345,
+      "bytesBlock": 91
+    },
+    {
+      "slug": "landing-efficiency",
+      "title": "Landing efficiency and machine capacity",
+      "ids": [
+        "U-22",
+        "R87"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-capacity.sh, afx-land.sh (scoped ratchet), afx-ratchet.sh (flaky guard)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/21-landing-efficiency.md",
+      "blockMode": "short",
+      "bytesFull": 4870,
+      "bytesBlock": 399
+    },
+    {
+      "slug": "plan-upfront",
+      "title": "Plan upfront",
+      "ids": [
+        "R46"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-report-lint.sh --plan-check",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/22-plan-upfront.md",
+      "blockMode": "short",
+      "bytesFull": 1161,
+      "bytesBlock": 332
+    },
+    {
+      "slug": "owner-task-whole",
+      "title": "Owner tasks are done whole, first take",
+      "ids": [
+        "R47",
+        "R69"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-report-lint.sh, afx-finish.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/23-owner-task-whole.md",
+      "blockMode": "short",
+      "bytesFull": 2222,
+      "bytesBlock": 407
+    },
+    {
+      "slug": "participation-kit",
+      "title": "Participation kit (polls, surveys, contests, elections)",
+      "ids": [
+        "R48"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-template participation-audit.mjs and the group-polls conformance suite",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/24-participation-kit.md",
+      "blockMode": "short",
+      "bytesFull": 1701,
+      "bytesBlock": 511
+    },
+    {
+      "slug": "hermetic-tests",
+      "title": "Hermetic tests",
+      "ids": [
+        "R49"
+      ],
+      "status": "mixed",
+      "enforcer": "afx-ratchet.sh (flaky guard), afx-template conformance suite (hosted-DB refusal)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/25-hermetic-tests.md",
+      "blockMode": "short",
+      "bytesFull": 990,
+      "bytesBlock": 292
+    },
+    {
+      "slug": "query-ordering",
+      "title": "Query ordering",
+      "ids": [
+        "R50"
+      ],
+      "status": "mixed",
+      "enforcer": "afx-template participation-audit.mjs rule PA010 (warning)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/26-query-ordering.md",
+      "blockMode": "short",
+      "bytesFull": 687,
+      "bytesBlock": 176
+    },
+    {
+      "slug": "reproduce-before-claiming",
+      "title": "Reproduce before claiming",
+      "ids": [
+        "R51"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-report-lint.sh, afx-gate-run.sh, afx-land.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/27-reproduce-before-claiming.md",
+      "blockMode": "short",
+      "bytesFull": 934,
+      "bytesBlock": 227
+    },
+    {
+      "slug": "rules-about-rules",
+      "title": "The rule about rules (R-meta)",
+      "ids": [
+        "R52"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-rules-lint.sh, afx-rules-build.mjs --check, afx-agent-rules-sync.sh --check (via afx-land.sh)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/28-rules-about-rules.md",
+      "blockMode": "short",
+      "bytesFull": 1987,
+      "bytesBlock": 491
+    },
+    {
+      "slug": "build-process-discipline",
+      "title": "Build process discipline (ledger, done, seams, status, review, sprint CSV, gates, agents)",
+      "ids": [
+        "R53",
+        "R54",
+        "R55",
+        "R56",
+        "R57",
+        "R58",
+        "R59",
+        "R60"
+      ],
+      "status": "mixed",
+      "enforcer": "afx-report-lint.sh, afx-gate-run.sh, afx-land.sh, afx-capacity.sh, afx-agent-status.sh; ledger, seam, sprint-CSV and review checks: reviewer until a repo validator test exists",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/29-build-process-discipline.md",
+      "blockMode": "short",
+      "bytesFull": 6062,
+      "bytesBlock": 738
+    },
+    {
+      "slug": "standing-subagent-roster",
+      "title": "Standing subagent roster and no idle chats",
+      "ids": [
+        "R61"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-agent-roster-lint.sh, afx-agent-status.sh collect",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/30-standing-subagent-roster.md",
+      "blockMode": "short",
+      "bytesFull": 2535,
+      "bytesBlock": 359
+    },
+    {
+      "slug": "no-fragmented-code",
+      "title": "No fragmented code: WIRE, STORE or DELETE",
+      "ids": [
+        "R62"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-disposition.sh, afx-wip-census.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/31-no-fragmented-code.md",
+      "blockMode": "short",
+      "bytesFull": 3215,
+      "bytesBlock": 295
+    },
+    {
+      "slug": "landing-discipline",
+      "title": "Landing discipline",
+      "ids": [
+        "R63"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-land.sh preflight (git diff --check), afx-template scripts/design/kit-vendor-check.py, lander role file lessons",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/32-landing-discipline.md",
+      "blockMode": "short",
+      "bytesFull": 1920,
+      "bytesBlock": 157
+    },
+    {
+      "slug": "evidence-discipline",
+      "title": "Evidence discipline for light landings and agents",
+      "ids": [
+        "R64"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-land.sh main-health gate, afx-land-wait.sh, afx-load-watch.sh, afx-git-hygiene.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/33-evidence-discipline.md",
+      "blockMode": "short",
+      "bytesFull": 1357,
+      "bytesBlock": 149
+    },
+    {
+      "slug": "agent-completion-protocol",
+      "title": "Agent completion protocol",
+      "ids": [
+        "R65"
+      ],
+      "status": "practice",
+      "enforcer": "afx-land-wait.sh (blocking wait, STUCK and re-run-once lines), afx-land.sh (one automatic retry of a killed gate, queue ETA), afx-pr-sweep.sh (24 h open-PR flag); the rest is lead review",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/34-agent-completion-protocol.md",
+      "blockMode": "short",
+      "bytesFull": 3382,
+      "bytesBlock": 130
+    },
+    {
+      "slug": "landing-policy",
+      "title": "Landing policy: local gate, no queue, pull to sync",
+      "ids": [
+        "R66"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-land.sh + afx-land-profile.sh (profile from registry/fleet.json), afx-land-queue.sh (queue opt-in), afx-capacity.sh (pressure waits), claude-hooks/afx-policy-guard.mjs (slotHeldHere)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/35-landing-policy.md",
+      "blockMode": "short",
+      "bytesFull": 7185,
+      "bytesBlock": 179
+    },
+    {
+      "slug": "known-issues-kb",
+      "title": "Known-issues knowledge base",
+      "ids": [
+        "R67"
+      ],
+      "status": "practice",
+      "enforcer": "afx-kb.sh (lookup, hint, sync --check), afx-standards docs/process/kb/kb.mjs (lookup, render, check, add), afx-pr-ready.sh (advisory: a fix PR body without a KB: line)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/36-known-issues-kb.md",
+      "blockMode": "short",
+      "bytesFull": 1736,
+      "bytesBlock": 94
+    },
+    {
+      "slug": "peer-messaging",
+      "title": "Peer messaging: decide the channel, check the board",
+      "ids": [
+        "R68"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-peer-limit.mjs (send hook and its cap), afx-board.sh stats (post versus message counts)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/37-peer-messaging.md",
+      "blockMode": "short",
+      "bytesFull": 5559,
+      "bytesBlock": 219
+    },
+    {
+      "slug": "design-audit-tracker",
+      "title": "Design audits and the design tracker",
+      "ids": [
+        "R70"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/design-tracker-rollup.mjs --check (tracker CSV schema, enums, done needs a merge ref), .claude/agents/afx-design-auditor.md (reusable auditor)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/38-design-audit-tracker.md",
+      "blockMode": "short",
+      "bytesFull": 1998,
+      "bytesBlock": 179
+    },
+    {
+      "slug": "branch-retirement",
+      "title": "Branch retirement: main plus active wip only",
+      "ids": [
+        "R71"
+      ],
+      "status": "practice",
+      "enforcer": "the hub retire tools (scripts/afx-guard/afx-branch-prune.sh is being adapted to tag-then-delete; dry run by default); a policy-guard delete check is planned",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/39-branch-retirement.md",
+      "blockMode": "short",
+      "bytesFull": 4843,
+      "bytesBlock": 147
+    },
+    {
+      "slug": "dev-login-gift-cards",
+      "title": "Dev login and gift cards",
+      "ids": [
+        "R72"
+      ],
+      "status": "practice",
+      "enforcer": "afx-template:scripts/dev-login-audit.mjs (being built) and the afx-template gift-card kit tests; until they land, review is the check",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/40-dev-login-gift-cards.md",
+      "blockMode": "short",
+      "bytesFull": 2101,
+      "bytesBlock": 187
+    },
+    {
+      "slug": "capacity-guardrails",
+      "title": "Capacity guardrails",
+      "ids": [
+        "R73"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-capacity-guardrails.mjs (afx capacity check), registry/capacity-guardrails.json, afx-capacity.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/41-capacity-guardrails.md",
+      "blockMode": "short",
+      "bytesFull": 2897,
+      "bytesBlock": 140
+    },
+    {
+      "slug": "toolkit-modules",
+      "title": "AFX Standards Toolkit modules",
+      "ids": [
+        "R74"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-toolkit.mjs --check (index vs files, boundary rule, generated docs) in the hub gate row, afx-toolkit.test.mjs, afx-toolkit-cli.test.sh, afx-toolkit-autosync.test.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/42-toolkit-modules.md",
+      "blockMode": "short",
+      "bytesFull": 3881,
+      "bytesBlock": 187
+    },
+    {
+      "slug": "consolidate-to-main",
+      "title": "Consolidate to main",
+      "ids": [
+        "R76"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-session-end.sh (a session cannot report done with unmerged work), afx-start.sh (single clone only; busy clone exits 6, --wait), afx-land.sh (worktree removal after a merge is mandatory), afx-consolidate.sh (nightly, dry run by default), afx-remote-ops.sh (archive tag, not a rescue branch)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/43-consolidate-to-main.md",
+      "blockMode": "short",
+      "bytesFull": 10164,
+      "bytesBlock": 245
+    },
+    {
+      "slug": "cross-platform-consistency",
+      "title": "Cross-platform consistency (one source, generated, drift fails the gate)",
+      "ids": [
+        "R77"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-consistency-report.sh (portfolio parity table) and, in each venture gate, the afx-template kit tools tokens, strings, openapi and screens run with --check (landing 2026-11-19; afx-template:scripts/ holds them)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/43-cross-platform-consistency.md",
+      "blockMode": "short",
+      "bytesFull": 4489,
+      "bytesBlock": 172
+    },
+    {
+      "slug": "fast-full-gate",
+      "title": "Fast landing gate, full gate on main",
+      "ids": [
+        "R75"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-gate-order.sh (fail-fast order), afx-gate-cache.sh and afx-gate-exec.sh (step cache and shards), afx-land-metrics.sh, afx-land-branch.sh (default no test gate, no queue; --full-gate opt-in), afx-gate-areas.sh (fast row), gate-areas.txt fast-always area, afx-main-health-timer.sh (nightly full row), afx-land.sh RED-main stop",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/43-fast-full-gate.md",
+      "blockMode": "short",
+      "bytesFull": 6671,
+      "bytesBlock": 101
+    },
+    {
+      "slug": "executive-briefing",
+      "title": "Report to the owner as an executive briefing",
+      "ids": [
+        "R78"
+      ],
+      "status": "practice",
+      "enforcer": "none yet; the reviewer of each hub pull request checks owner-facing text against this rule",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/44-executive-briefing.md",
+      "blockMode": "full",
+      "bytesFull": 2186,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "docs-root",
+      "title": "Non-repo documents live in the synced docs folder",
+      "ids": [
+        "R79"
+      ],
+      "status": "guardrail",
+      "enforcer": "afx-where-am-i.sh (the docs root is the one writable folder outside the clones and the scratchpad; a git checkout inside it is blocked; afx-where-am-i-docs.test.sh)",
+      "applies": "Claude Code on the Mac and the Lenovo (Replit has no docs root)",
+      "file": "scripts/afx-guard/agent-rules/sections/45-docs-root.md",
+      "blockMode": "full",
+      "bytesFull": 3141,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "neon-dev-phase",
+      "title": "Database consumption in the development phase",
+      "ids": [
+        "R81"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/afx-guard/afx-neon-dev-lint.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/46-neon-dev-phase.md",
+      "blockMode": "short",
+      "bytesFull": 1888,
+      "bytesBlock": 266
+    },
+    {
+      "slug": "proposals-in-sprint",
+      "title": "Proposals become sprint rows at once; approval and progress are tracked there",
+      "ids": [
+        "R80"
+      ],
+      "status": "practice",
+      "enforcer": "none yet; the reviewer of each owner-facing report checks that every proposal names its sprint row id",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/46-proposals-in-sprint.md",
+      "blockMode": "full",
+      "bytesFull": 1460,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "fast-landings",
+      "title": "Fast landings",
+      "ids": [
+        "R82"
+      ],
+      "status": "guardrail",
+      "enforcer": "scripts/afx-guard/afx-land.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/47-fast-landings.md",
+      "blockMode": "full",
+      "bytesFull": 2929,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "three-places",
+      "title": "Three places: _clones, _docs, ~/.afx",
+      "ids": [
+        "R83"
+      ],
+      "status": "guardrail",
+      "enforcer": "scripts/afx-guard/afx-home-audit.sh (report in afx-sweep.sh; --apply prunes only expired set-aside, extra guard backups, empty worktree shells)",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/48-three-places.md",
+      "blockMode": "full",
+      "bytesFull": 5971,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "maintain-main-recover-sprints",
+      "title": "origin/main is maintained automatically; recovery; one sprint per repo and machine; approved work is done",
+      "ids": [
+        "R84",
+        "R85",
+        "R86"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/afx-guard/afx-consolidate.sh, afx-sweep.sh, afx-heartbeat.sh and afx-recover.sh; R85 sprint v2: afx-sprint-lint.mjs (gate), afx-land.sh, afx-sprint-stamp.sh, afx-sprint-machine.mjs, afx-sprint-rollup.mjs, afx-sprint-migrate.mjs",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/49-maintain-main-recover-sprints.md",
+      "blockMode": "full",
+      "bytesFull": 16939,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "sprint-by-tools",
+      "title": "Sprint is updated by the tools at start and at merge",
+      "ids": [
+        "R88"
+      ],
+      "status": "guardrail",
+      "enforcer": "scripts/afx-guard/afx-sprint.sh, afx-start.sh (--row), afx-land.sh (post-merge stamp), githooks/commit-msg, claude-hooks/afx-policy-guard.mjs",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/50-sprint-by-tools.md",
+      "blockMode": "short",
+      "bytesFull": 4907,
+      "bytesBlock": 282
+    },
+    {
+      "slug": "live-remote-refs",
+      "title": "Judge remote branches by live GitHub state",
+      "ids": [
+        "R89"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/afx-guard/afx-remote-refs.sh (afx_live_branches); checked by afx-remote-refs-lint.test.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/51-live-remote-refs.md",
+      "blockMode": "full",
+      "bytesFull": 1779,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "replit-task-work-pushed",
+      "title": "Replit Agent task work ends on GitHub",
+      "ids": [
+        "R90"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/afx-guard/afx-remote-ops-remote.sh (task_work_verdict, printed by afx-remote-ops.sh <venture> status); checked by afx-remote-ops-task-work.test.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/52-replit-task-work-pushed.md",
+      "blockMode": "full",
+      "bytesFull": 2133,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "findings-become-rows",
+      "title": "Findings and next steps become sprint rows, not report-only tasks",
+      "ids": [
+        "R91"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/afx-guard/afx-report-rows-lint.sh (hub gate, warn-only ratchet; afx-land.sh prints a reminder for a PR that adds a report); checked by afx-report-rows-lint.test.sh",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/53-findings-become-rows.md",
+      "blockMode": "full",
+      "bytesFull": 2676,
+      "bytesBlock": 0
+    },
+    {
+      "slug": "session-summary-table",
+      "title": "Every agent ends each work package and session with a summary table",
+      "ids": [
+        "R92"
+      ],
+      "status": "practice",
+      "enforcer": "scripts/afx-guard/afx-session-summary.mjs (prints the table), checked by afx-session-summary.test.mjs in the hub gate; afx-session-end.sh and the playbook end-of-session screen name it",
+      "applies": "all",
+      "file": "scripts/afx-guard/agent-rules/sections/54-session-summary-table.md",
+      "blockMode": "short",
+      "bytesFull": 1850,
+      "bytesBlock": 122
+    }
+  ],
+  "profiles": [
+    {
+      "name": "claude-cloud",
+      "kind": "tool",
+      "registryKey": null,
+      "summary": "Claude cloud and Remote Control sessions: no local clone, shorter lived, same rules",
+      "file": "scripts/afx-guard/agent-rules/profiles/claude-cloud.md"
+    },
+    {
+      "name": "cursor",
+      "kind": "tool",
+      "registryKey": null,
+      "summary": "Cursor and other editors: rules via .cursor/rules, no guard hooks, same landing path",
+      "file": "scripts/afx-guard/agent-rules/profiles/cursor.md"
+    },
+    {
+      "name": "lenovo-windows",
+      "kind": "machine",
+      "registryKey": "lenovo-windows",
+      "summary": "Windows 11 PC, 32 GB: all-files master, nested repo layout, Git Bash and PowerShell",
+      "file": "scripts/afx-guard/agent-rules/profiles/lenovo-windows.md"
+    },
+    {
+      "name": "macbook-pro-8gb",
+      "kind": "machine",
+      "registryKey": "macbook-pro-8gb",
+      "summary": "8 GB MacBook Pro (retiring): light sessions and steering only; gates go to Replit",
+      "file": "scripts/afx-guard/agent-rules/profiles/macbook-pro-8gb.md"
+    },
+    {
+      "name": "macbook-pro-max",
+      "kind": "machine",
+      "registryKey": "macbook-pro-max",
+      "summary": "64 GB MacBook Pro Max: git-only clones, lead agent, Xcode and iOS builds, largest local models",
+      "file": "scripts/afx-guard/agent-rules/profiles/macbook-pro-max.md"
+    },
+    {
+      "name": "replit",
+      "kind": "tool",
+      "registryKey": null,
+      "summary": "Replit workspaces and Replit Agent: no hooks, branch replit/<topic>, owner clicks Publish",
+      "file": "scripts/afx-guard/agent-rules/profiles/replit.md"
+    }
+  ]
+}

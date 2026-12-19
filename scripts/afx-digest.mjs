@@ -137,4 +137,4 @@ function main(argv) {
   return 0;
 }
 // realpath: a symlinked install path (macOS /var -> /private/var, ~/.afx symlinks) must not turn this into a silent no-op
-if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) process.exit(main(process.argv.slice(2)));
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) process.exit(main(process.argv.slice(2)));

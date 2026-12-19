@@ -1,0 +1,8 @@
+<!-- afx-rule-section {"slug":"plan-upfront","title":"Plan upfront","ids":["R46"],"status":"guardrail","enforcer":"afx-report-lint.sh --plan-check","applies":"all"} -->
+### R46 Plan upfront (owner 2026-11-06)
+Before any substantial task, the first lines of your work state a plan: scope, how many subagents, which model each, and a realistic timeline.
+- **Why:** owner 2026-11-06: work started with no stated scope, agent count or timeline, so cost and duration surprised the owner and slow items hid. A plan written first makes the spend and the finish time reviewable before they are spent.
+- **How to apply:** write one `Plan:` line (or block) naming (a) scope, (b) subagents: how many, and which model each: Haiku for mechanical or read-only work, Sonnet for code and judgement, anything above Sonnet only with the owner's approval; no subagents is a valid answer, (c) an ETA in minutes or hours from observed speeds (the last similar run), never weeks. Briefs for subagents carry the budget line (R22, R28). Update the plan in the report if reality differed.
+- **Check:** `scripts/afx-guard/afx-report-lint.sh --plan-check` fails a plan block that lacks scope, agents, model or ETA, or that gives a timeline in weeks; the lead reviews the plan line against the final report. Test: `scripts/afx-guard/afx-report-lint.test.sh`.
+<!-- block-short -->
+### R46 Plan upfront (owner 2026-11-06). Before any substantial task, state `Plan:` scope, number of subagents, model for each (Haiku mechanical or read-only, Sonnet code and judgement, above Sonnet only with owner approval) and an ETA in minutes or hours from observed speeds, never weeks. Check: `afx-report-lint.sh --plan-check`.
