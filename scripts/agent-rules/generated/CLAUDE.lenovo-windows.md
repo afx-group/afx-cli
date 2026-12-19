@@ -6,8 +6,8 @@ One rule set for every machine and tool. Order when sources disagree: the owner'
 
 Start every session with `afx brief` (it names the machine, whether the folder is an approved place to work, and the next command).
 CORE (full text, rule ids, enforcers): hub `artifacts/afx-website/docs/rules/CORE.md`. Each repo also carries the generated block in `AGENTS.md`.
-Rule sections: 
-- U-30: Completion contract
+Rule sections:
+- U-30: Completion contrac
 - U-16: Start every session with afx brief
 - R20, U-04: Git and where code lives
 - U-02, U-05, U-06, U-08: Merging your own work
@@ -29,7 +29,7 @@ Rule sections:
 - R18, R19: Token efficiency
 - U-01: Local AI and more
 - U-22, R87: Landing efficiency and machine capacity
-- R46: Plan upfront
+- R46: Plan upfron
 - R47, R69: Owner tasks are done whole, first take
 - R48: Participation kit (polls, surveys, contests, elections)
 - R49: Hermetic tests
